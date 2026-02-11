@@ -122,6 +122,8 @@ class PaperTrader(BaseTrader):
         token_address: str,
         amount_sol: float,
         strategy: str = "scalp",
+        signal_id: Optional[int] = None,
+        signal_reasons: Optional[list[str]] = None,
     ) -> TradeResult:
         """
         Simulate a buy order.
@@ -131,6 +133,8 @@ class PaperTrader(BaseTrader):
             token_address: Token mint address
             amount_sol: Amount of SOL to spend
             strategy: Trading strategy
+            signal_id: ID of the signal that triggered this buy
+            signal_reasons: List of reason strings from the signal
 
         Returns:
             TradeResult
@@ -233,6 +237,8 @@ class PaperTrader(BaseTrader):
             stop_loss_price=sl_price,
             trailing_stop_percent=trailing_stop_pct,
             max_hold_until=max_hold_until,
+            signal_id=signal_id,
+            signal_reasons=signal_reasons,
         )
 
         # Track buys this cycle
@@ -275,6 +281,7 @@ class PaperTrader(BaseTrader):
         token_address: str,
         amount_tokens: Optional[float] = None,
         percent: float = 100.0,
+        exit_reason: Optional[str] = None,
     ) -> TradeResult:
         """
         Simulate a sell order.
@@ -284,6 +291,7 @@ class PaperTrader(BaseTrader):
             token_address: Token mint address
             amount_tokens: Specific amount to sell
             percent: Percentage of position to sell
+            exit_reason: Why the position is being closed
 
         Returns:
             TradeResult
@@ -353,6 +361,39 @@ class PaperTrader(BaseTrader):
             trade_profit=pnl,
             is_win=is_win,
             portfolio_value=portfolio.total_value_sol,
+        )
+
+        # Record closed trade round trip
+        opened_at = position.opened_at
+        if opened_at and opened_at.tzinfo is None:
+            opened_at = opened_at.replace(tzinfo=timezone.utc)
+        hold_seconds = int((datetime.now(timezone.utc) - opened_at).total_seconds()) if opened_at else 0
+        pnl_percent = (pnl / entry_value * 100) if entry_value > 0 else 0.0
+
+        # Parse signal reasons from position (stored as JSON)
+        sig_reasons = None
+        if position.signal_reasons:
+            try:
+                import json
+                sig_reasons = json.loads(position.signal_reasons)
+            except (json.JSONDecodeError, TypeError):
+                sig_reasons = None
+
+        self.db.add_closed_trade(
+            token_symbol=token_symbol,
+            token_address=token_address or position.token_address,
+            platform="pumpfun",
+            strategy=position.strategy,
+            entry_price=position.entry_price,
+            exit_price=effective_price,
+            entry_amount_sol=position.entry_amount_sol,
+            exit_amount_sol=exit_value,
+            pnl_sol=pnl,
+            pnl_percent=pnl_percent,
+            hold_time_seconds=hold_seconds,
+            signal_reasons=sig_reasons,
+            exit_reason=exit_reason,
+            entry_time=opened_at,
         )
 
         # Close or update position
@@ -483,6 +524,7 @@ class PaperTrader(BaseTrader):
             token_symbol=token_symbol,
             token_address=position.token_address,
             percent=100.0,
+            exit_reason=reason,
         )
 
     async def check_positions_for_exit(self) -> list[TradeResult]:

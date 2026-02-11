@@ -1,110 +1,110 @@
-# Crypto Sentiment Trading Bot
+# Whale Tracker Bot
 
-A Python-based trading bot that monitors social media (Reddit, Twitter, Discord) for memecoin sentiment signals and executes trades on PumpFun (Solana).
+A real-time Solana memecoin trading bot that monitors whale wallet activity on PumpFun, detects high-conviction buying patterns, and executes paper trades with automated risk management.
+
+## How It Works
+
+1. **WebSocket connection** to Solana streams every PumpFun transaction in real time
+2. **Whale tracker** scores wallets by win rate, profit history, and buy size
+3. **Signal generator** combines whale activity, multi-wallet convergence, token flow, liquidity depth, and social sentiment into a weighted score
+4. **Paper trader** executes simulated trades with realistic fees/slippage and manages exits (TP, SL, trailing stop, time-based)
+5. **Dashboard** shows live positions, trade history, portfolio equity chart, and links to each token
 
 ## Features
 
-- **Social Media Monitoring**: Collects mentions from Reddit (Twitter and Discord planned)
-- **Sentiment Analysis**: Uses VADER sentiment analysis optimized for crypto/social media text
-- **Trend Detection**: Tracks mention velocity and detects volume spikes
-- **Signal Generation**: Generates BUY/SELL signals based on sentiment and trends
-- **Paper Trading**: Simulates trades with real-time prices (no real money at risk)
-- **Position Management**: Automatic take-profit, stop-loss, and max hold time exits
+### Whale Signal Engine (v3)
+- Wallet quality scoring (win rate, avg multiplier): 25%
+- Multi-wallet convergence detection: 20%
+- Liquidity depth analysis: 15%
+- Buy size weighting: 15%
+- Token flow (buy/sell ratio): 10%
+- Volume momentum: 10%
+- Social sentiment (Reddit): 5%
+- Graduation sniping bonus (+8 pts)
+- Dev wallet sold = instant reject
+
+### Momentum Scanner (v3)
+- Detects organic demand surges independent of whale activity
+- Scores unique buyers, buy volume, buy ratio, volume velocity, and token maturity
+- Penalizes wash trading patterns (>95% buy ratio, >50 SOL on young tokens)
+- Penalizes brand-new tokens (<30s old)
+- Runs every ~5 seconds, picks top 1 candidate per scan
+
+### Strategy Features
+1. Multi-wallet convergence detection
+2. Token graduation sniping (PumpFun -> Raydium migration)
+3. Dev wallet monitoring + emergency exits
+4. Sell pressure / buy-sell flow tracking
+5. Wallet cluster detection (co-occurrence analysis)
+6. Liquidity event tracking (LP removal detection)
+7. Token age tracking (early entry bonus)
+8. Repeat-winner wallet prioritization
+9. Emergency exit on dev sell or LP removal
+
+### Risk Management (v4)
+- Price-fetch failure forced exit (3 consecutive None prices = assume rug)
+- Emergency rug threshold: 30% drop from entry = instant exit
+- Stale position exit: >10 min old + no price data = force close
+- Dynamic stop-loss tightening: 1%/hr, max 5%
+- Never buy at simulated price (reject if API returns None)
+- Sell cooldown prevents re-buying recently sold tokens
+
+### Dashboard
+- Real-time WebSocket updates (positions, trades, equity)
+- Token names link to PumpFun/Raydium trading pages
+- PnL% and hold time displayed per trade
+- Full trade history log with pagination
+- Strategy and entry reasons shown per trade
+- Portfolio equity chart persists across bot restarts (stored in DB)
+
+### Backtesting
+- Replay historical trade data against current signal parameters
+- Compare strategy versions with win rate, total PnL, and trade count
 
 ## Installation
 
-1. Clone the repository:
+1. Create a virtual environment:
 ```bash
 cd crypto-sentiment-bot
-```
-
-2. Create a virtual environment:
-```bash
 python -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 ```
 
-3. Install dependencies:
+2. Install dependencies:
 ```bash
 pip install -r requirements.txt
 ```
 
-4. Copy the environment template:
+3. Copy the environment template and add your API keys:
 ```bash
 cp .env.example .env
 ```
 
-5. Configure your API credentials in `.env` (see Configuration section)
-
-## Configuration
-
-### Reddit API (Required for Reddit monitoring)
-
-1. Go to https://www.reddit.com/prefs/apps
-2. Click "Create App" or "Create Another App"
-3. Select "script" as the app type
-4. Fill in name and redirect URI (use http://localhost:8080)
-5. Note your `client_id` (under the app name) and `client_secret`
-6. Add to `.env`:
-```
-REDDIT_CLIENT_ID=your_client_id
-REDDIT_CLIENT_SECRET=your_client_secret
-REDDIT_USER_AGENT=CryptoSentimentBot/1.0
-```
-
-### Twitter API (Optional - Paid)
-
-Twitter API requires a paid plan ($100+/month). The bot works without it.
-
-### Discord Bot (Optional)
-
-1. Go to https://discord.com/developers/applications
-2. Create a new application
-3. Create a bot and get the token
-4. Add to `.env`:
-```
-DISCORD_BOT_TOKEN=your_bot_token
-```
-
-### Configuration File
-
-Edit `config/config.yaml` to customize:
-- Subreddits to monitor
-- Sentiment thresholds
-- Trading strategies (scalp/swing)
-- Risk management parameters
-- Take-profit and stop-loss percentages
+4. Configure `config/config.yaml` with your preferred thresholds, risk limits, and subreddits.
 
 ## Usage
 
-### Run in Paper Trading Mode (Recommended)
-
+### Run the Bot (Paper Trading)
 ```bash
 python main.py
 ```
 
-or explicitly:
-
-```bash
-python main.py --paper
-```
+### Open the Dashboard
+The dashboard starts automatically at `http://127.0.0.1:8080` when the bot runs.
 
 ### Check Status
-
 ```bash
 python main.py --status
 ```
 
 ### Reset Paper Trading
-
 ```bash
 python main.py --reset
 ```
 
-### Custom Config File
-
+### Run Tests
 ```bash
-python main.py --config /path/to/config.yaml
+python -m pytest tests/ -v
 ```
 
 ## Project Structure
@@ -112,73 +112,115 @@ python main.py --config /path/to/config.yaml
 ```
 crypto-sentiment-bot/
 ├── config/
-│   ├── settings.py      # Configuration management
-│   └── config.yaml      # User configuration
-├── collectors/
-│   ├── base.py          # Base collector interface
-│   ├── reddit.py        # Reddit collector
-│   ├── twitter.py       # Twitter collector (placeholder)
-│   └── discord.py       # Discord collector (placeholder)
+│   ├── settings.py          # Settings + WhaleConfig
+│   └── config.yaml          # User configuration
+├── core/
+│   └── event_bus.py         # Pub/sub event system
+├── onchain/
+│   ├── whale_tracker.py     # WalletScore + whale detection
+│   ├── market_metrics.py    # TokenFlow, convergence, clusters
+│   ├── new_token_detector.py # New token + graduation detection
+│   └── transaction_parser.py # Solana TX parsing
 ├── analysis/
-│   ├── sentiment.py     # VADER sentiment analysis
-│   ├── trending.py      # Trend/velocity detection
-│   └── signals.py       # Trading signal generation
+│   ├── signals.py           # Signal generation (whale + momentum)
+│   ├── sentiment.py         # VADER sentiment analysis
+│   └── trending.py          # Trend/velocity detection
 ├── trading/
-│   ├── base.py          # Trading interface
-│   ├── paper.py         # Paper trading simulator
-│   ├── pumpfun.py       # PumpFun price integration
-│   └── wallet.py        # Wallet management (placeholder)
+│   ├── paper.py             # Paper trading simulator
+│   ├── pumpfun.py           # PumpFun price API
+│   └── base.py              # Trading interface
 ├── storage/
-│   └── database.py      # SQLite database
+│   └── database.py          # SQLite DB (trades, positions, signals, equity)
+├── dashboard/
+│   ├── app.py               # FastAPI server + WebSocket
+│   ├── data_collector.py    # Dashboard state collection
+│   └── static/
+│       └── index.html       # Dashboard frontend
+├── collectors/
+│   ├── reddit.py            # Reddit collector
+│   ├── twitter.py           # Twitter collector (placeholder)
+│   └── discord.py           # Discord collector (placeholder)
 ├── utils/
-│   ├── logger.py        # Logging utilities
-│   └── rate_limiter.py  # API rate limiting
-├── main.py              # Main entry point
+│   ├── logger.py            # Logging
+│   └── rate_limiter.py      # API rate limiting
+├── tests/
+│   ├── conftest.py          # Shared test fixtures
+│   ├── test_database.py     # Database CRUD tests
+│   ├── test_event_bus.py    # Event bus tests
+│   └── test_paper_trader.py # Paper trader logic tests
+├── main.py                  # Entry point (WhaleTrackerBot)
 └── requirements.txt
 ```
 
-## Trading Strategies
+## Architecture
 
-### Scalp Trading
-- Quick trades based on sudden sentiment/volume spikes
-- Default: 20% take-profit, 10% stop-loss
-- Max hold time: 60 minutes
+```
+Solana WebSocket
+    │
+    ▼
+TransactionParser ──► WhaleTracker (wallet scoring)
+    │                      │
+    ▼                      ▼
+NewTokenDetector      MarketMetrics (flow, convergence, clusters)
+    │                      │
+    ▼                      ▼
+EventBus ◄──────── SignalGenerator (whale + momentum signals)
+    │                      │
+    ▼                      ▼
+Dashboard ◄─────── PaperTrader (execute, TP/SL/trailing stop)
+                           │
+                           ▼
+                       Database (trades, positions, equity snapshots)
+```
 
-### Swing Trading
-- Longer holds based on sustained positive sentiment
-- Requires sentiment to remain positive for configurable period
-- Default: 50% take-profit, 20% stop-loss
-- Max hold time: 48 hours
+- **Fast cycle** (250ms): Check positions, emergency exits, price updates
+- **Slow cycle** (every 120 fast cycles = ~30s): Sentiment analysis, signal generation
+- **Momentum scan** (every 20 fast cycles = ~5s): Organic demand detection
 
-## Risk Management
+## Configuration
 
-- **Max Position Size**: Configurable (default 0.1 SOL)
-- **Max Positions**: Limit concurrent positions (default 3)
-- **Daily Loss Limit**: Stop trading if exceeded
-- **Automatic Exits**: TP/SL/time-based position management
+Key settings in `config/config.yaml`:
 
-## Risk Warnings
-
-1. **Memecoins are extremely volatile** - prices can drop 99%+ instantly
-2. **Many tokens are scams/rug pulls** - do your own research
-3. **Paper trading doesn't guarantee live results** - slippage, liquidity differ
-4. **Past sentiment signals don't guarantee future results**
-5. **Start with very small amounts** if you ever trade live
-6. **Never invest more than you can afford to lose**
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `cycle_interval_ms` | 250 | Fast cycle interval |
+| `max_position_size_sol` | 0.1 | Max SOL per trade |
+| `max_positions` | 3 | Max concurrent positions |
+| `take_profit_percent` | 20 | Take profit target |
+| `stop_loss_percent` | 10 | Stop loss threshold |
+| `trailing_stop_percent` | 5 | Trailing stop from peak |
+| `min_buy_sol` | 0.5 | Min whale buy to track |
+| `convergence_window_seconds` | 300 | Window for multi-wallet convergence |
+| `min_converging_wallets` | 2 | Wallets needed for convergence signal |
 
 ## Development Status
 
-- [x] Reddit collector
-- [x] VADER sentiment analysis
-- [x] Trend detection
-- [x] Signal generation
-- [x] Paper trading
-- [x] PumpFun price integration
+- [x] Solana WebSocket transaction streaming
+- [x] Whale wallet tracking and scoring
+- [x] Multi-wallet convergence detection
+- [x] Token graduation sniping
+- [x] Dev wallet monitoring
+- [x] Momentum scanner
+- [x] Paper trading with realistic fees
+- [x] Automated TP/SL/trailing stop exits
+- [x] Emergency exit system (rug detection)
+- [x] Event bus (pub/sub)
+- [x] Web dashboard with trade history
+- [x] Persistent equity chart
+- [x] Backtesting framework
+- [x] Reddit sentiment analysis
+- [x] Unit tests
 - [ ] Twitter collector (requires paid API)
 - [ ] Discord collector
 - [ ] Live trading (wallet signing)
-- [ ] Backtesting framework
-- [ ] Web dashboard
+
+## Risk Warnings
+
+1. Memecoins are extremely volatile - prices can drop 99%+ instantly
+2. Many tokens are scams/rug pulls - do your own research
+3. Paper trading doesn't guarantee live results - slippage and liquidity differ
+4. Past signals don't guarantee future results
+5. Never invest more than you can afford to lose
 
 ## License
 
@@ -186,4 +228,4 @@ MIT License - Use at your own risk.
 
 ## Disclaimer
 
-This software is for educational purposes only. The authors are not responsible for any financial losses incurred from using this bot. Cryptocurrency trading carries significant risk. Always do your own research and never trade with money you cannot afford to lose.
+This software is for educational purposes only. The authors are not responsible for any financial losses incurred from using this bot. Cryptocurrency trading carries significant risk.

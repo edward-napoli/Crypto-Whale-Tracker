@@ -132,8 +132,55 @@ class Position(Base):
     trailing_stop_percent = Column(Float)  # Trailing stop percentage
     highest_price = Column(Float)  # Track highest price for trailing stop
     max_hold_until = Column(DateTime)
+    signal_id = Column(Integer)  # FK to signals table
+    signal_reasons = Column(Text)  # JSON array of entry reasons
     opened_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class ClosedTrade(Base):
+    """Complete buy-to-sell round trip record."""
+
+    __tablename__ = "closed_trades"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    token_symbol = Column(String(20), nullable=False)
+    token_address = Column(String(100))
+    platform = Column(String(20), default="pumpfun")  # pumpfun, raydium
+    strategy = Column(String(20), nullable=False)
+    entry_price = Column(Float, nullable=False)
+    exit_price = Column(Float, nullable=False)
+    entry_amount_sol = Column(Float, nullable=False)
+    exit_amount_sol = Column(Float, nullable=False)
+    pnl_sol = Column(Float, nullable=False)
+    pnl_percent = Column(Float, nullable=False)
+    hold_time_seconds = Column(Integer, nullable=False)
+    signal_reasons = Column(Text)  # JSON array of entry reason strings
+    exit_reason = Column(String(200))
+    entry_time = Column(DateTime, nullable=False)
+    exit_time = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_closed_trades_exit_time", "exit_time"),
+        Index("idx_closed_trades_token", "token_symbol"),
+    )
+
+
+class EquitySnapshot(Base):
+    """Persistent portfolio value snapshot."""
+
+    __tablename__ = "equity_snapshots"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    timestamp = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    portfolio_value = Column(Float, nullable=False)
+    available_sol = Column(Float, nullable=False)
+    positions_value = Column(Float, default=0.0)
+    total_pnl = Column(Float, default=0.0)
+
+    __table_args__ = (
+        Index("idx_equity_timestamp", "timestamp"),
+    )
 
 
 class Performance(Base):
@@ -465,6 +512,8 @@ class Database:
         stop_loss_price: Optional[float] = None,
         trailing_stop_percent: Optional[float] = None,
         max_hold_until: Optional[datetime] = None,
+        signal_id: Optional[int] = None,
+        signal_reasons: Optional[list[str]] = None,
     ) -> Position:
         """Open a new position."""
         with self.get_session() as session:
@@ -480,6 +529,8 @@ class Database:
                 trailing_stop_percent=trailing_stop_percent,
                 highest_price=entry_price,  # Initialize to entry price
                 max_hold_until=max_hold_until,
+                signal_id=signal_id,
+                signal_reasons=json.dumps(signal_reasons) if signal_reasons else None,
             )
             session.add(position)
             session.commit()
@@ -739,6 +790,106 @@ class Database:
                 return True
             return False
 
+    # Closed trade operations
+
+    def add_closed_trade(
+        self,
+        token_symbol: str,
+        token_address: Optional[str],
+        platform: str,
+        strategy: str,
+        entry_price: float,
+        exit_price: float,
+        entry_amount_sol: float,
+        exit_amount_sol: float,
+        pnl_sol: float,
+        pnl_percent: float,
+        hold_time_seconds: int,
+        signal_reasons: Optional[list[str]] = None,
+        exit_reason: Optional[str] = None,
+        entry_time: Optional[datetime] = None,
+    ) -> ClosedTrade:
+        """Record a completed trade round trip."""
+        with self.get_session() as session:
+            closed = ClosedTrade(
+                token_symbol=token_symbol.upper(),
+                token_address=token_address,
+                platform=platform,
+                strategy=strategy,
+                entry_price=entry_price,
+                exit_price=exit_price,
+                entry_amount_sol=entry_amount_sol,
+                exit_amount_sol=exit_amount_sol,
+                pnl_sol=pnl_sol,
+                pnl_percent=pnl_percent,
+                hold_time_seconds=hold_time_seconds,
+                signal_reasons=json.dumps(signal_reasons) if signal_reasons else None,
+                exit_reason=exit_reason,
+                entry_time=entry_time or datetime.now(timezone.utc),
+            )
+            session.add(closed)
+            session.commit()
+            session.refresh(closed)
+            return closed
+
+    def get_closed_trades(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> list[ClosedTrade]:
+        """Get paginated closed trade history (most recent first)."""
+        with self.get_session() as session:
+            return (
+                session.query(ClosedTrade)
+                .order_by(ClosedTrade.exit_time.desc())
+                .offset(offset)
+                .limit(limit)
+                .all()
+            )
+
+    def get_closed_trades_count(self) -> int:
+        """Get total number of closed trades."""
+        with self.get_session() as session:
+            return session.query(ClosedTrade).count()
+
+    # Equity snapshot operations
+
+    def add_equity_snapshot(
+        self,
+        portfolio_value: float,
+        available_sol: float,
+        positions_value: float = 0.0,
+        total_pnl: float = 0.0,
+    ) -> EquitySnapshot:
+        """Record a portfolio value snapshot."""
+        with self.get_session() as session:
+            snap = EquitySnapshot(
+                portfolio_value=portfolio_value,
+                available_sol=available_sol,
+                positions_value=positions_value,
+                total_pnl=total_pnl,
+            )
+            session.add(snap)
+            session.commit()
+            session.refresh(snap)
+            return snap
+
+    def get_equity_history(self, hours: int = 24) -> list[EquitySnapshot]:
+        """Get equity snapshots for the last N hours."""
+        since = datetime.now(timezone.utc) - timedelta(hours=hours)
+        with self.get_session() as session:
+            return (
+                session.query(EquitySnapshot)
+                .filter(EquitySnapshot.timestamp >= since)
+                .order_by(EquitySnapshot.timestamp.asc())
+                .all()
+            )
+
+    def get_signal_by_id(self, signal_id: int) -> Optional[Signal]:
+        """Fetch a signal by ID."""
+        with self.get_session() as session:
+            return session.query(Signal).filter(Signal.id == signal_id).first()
+
 
 # Global database instance
 _database: Optional[Database] = None
@@ -761,6 +912,14 @@ def _migrate_database(engine) -> None:
 
             if "highest_price" not in columns:
                 conn.execute(text("ALTER TABLE positions ADD COLUMN highest_price FLOAT"))
+                conn.commit()
+
+            if "signal_id" not in columns:
+                conn.execute(text("ALTER TABLE positions ADD COLUMN signal_id INTEGER"))
+                conn.commit()
+
+            if "signal_reasons" not in columns:
+                conn.execute(text("ALTER TABLE positions ADD COLUMN signal_reasons TEXT"))
                 conn.commit()
 
 

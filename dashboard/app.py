@@ -80,6 +80,40 @@ async def get_report(interval: int = 15):
         return JSONResponse({"error": str(e)}, status_code=500)
 
 
+@app.get("/api/trade-history")
+async def get_trade_history(page: int = 1, per_page: int = 50):
+    """Paginated closed trade history."""
+    if _collector is None:
+        return JSONResponse({"error": "Not initialized"}, status_code=503)
+    try:
+        offset = (page - 1) * per_page
+        trades = _collector.get_closed_trades(limit=per_page, offset=offset)
+        total = _collector.get_closed_trades_count()
+        return JSONResponse({
+            "trades": trades,
+            "total": total,
+            "page": page,
+            "per_page": per_page,
+            "total_pages": (total + per_page - 1) // per_page if per_page > 0 else 0,
+        })
+    except Exception as e:
+        logger.error(f"Trade history error: {e}")
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
+@app.get("/api/equity-history")
+async def get_equity_history(hours: int = 24):
+    """Persistent equity history from database."""
+    if _collector is None:
+        return JSONResponse({"error": "Not initialized"}, status_code=503)
+    try:
+        history = _collector.get_persistent_equity(hours=hours)
+        return JSONResponse({"history": history})
+    except Exception as e:
+        logger.error(f"Equity history error: {e}")
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await _manager.connect(websocket)

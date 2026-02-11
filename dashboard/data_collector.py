@@ -1,6 +1,7 @@
 """Collects and caches bot state for the web dashboard."""
 
 import asyncio
+import json
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -27,6 +28,43 @@ class DashboardDataCollector:
         # Metric snapshots for progress reports (1 per minute, 24h of data)
         self._metric_snapshots: deque[dict] = deque(maxlen=1440)
         self._last_snapshot_time: float = 0
+        self._last_equity_save_time: float = 0
+
+        # Load persistent equity history from database on startup
+        self._load_persistent_equity()
+
+    def _load_persistent_equity(self):
+        """Load equity history from database to seed the in-memory deque."""
+        try:
+            snapshots = self.bot.db.get_equity_history(hours=24)
+            for snap in snapshots:
+                ts = snap.timestamp
+                if ts and ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                self._equity_history.append({
+                    "time": ts.isoformat() if ts else datetime.now(timezone.utc).isoformat(),
+                    "value": snap.portfolio_value,
+                })
+            if snapshots:
+                logger.info(f"Loaded {len(snapshots)} equity snapshots from database")
+        except Exception as e:
+            logger.warning(f"Could not load equity history from DB: {e}")
+
+    def _save_equity_to_db(self, portfolio: Any):
+        """Persist equity snapshot to database (every 30s)."""
+        now = time.time()
+        if now - self._last_equity_save_time < 30.0:
+            return
+        self._last_equity_save_time = now
+        try:
+            self.bot.db.add_equity_snapshot(
+                portfolio_value=portfolio.total_value_sol,
+                available_sol=portfolio.available_sol,
+                positions_value=portfolio.positions_value_sol,
+                total_pnl=portfolio.total_pnl_sol,
+            )
+        except Exception as e:
+            logger.warning(f"Could not save equity snapshot: {e}")
 
     async def start(self):
         """Subscribe to EventBus for real-time events."""
@@ -414,6 +452,9 @@ class DashboardDataCollector:
             "value": portfolio.total_value_sol,
         })
 
+        # Persist equity snapshot to database (every 30s)
+        self._save_equity_to_db(portfolio)
+
         # Also grab latest trades for live updates
         trades = await asyncio.to_thread(
             self.bot.db.get_trades, mode="paper", limit=10
@@ -436,3 +477,66 @@ class DashboardDataCollector:
             "new_token_feed": list(self._new_token_feed)[:10],
             "equity_history": list(self._equity_history),
         }
+
+    def _serialize_closed_trade(self, ct: Any) -> dict:
+        """Serialize a ClosedTrade ORM object."""
+        # Parse signal reasons from JSON
+        reasons = []
+        if ct.signal_reasons:
+            try:
+                reasons = json.loads(ct.signal_reasons)
+            except (json.JSONDecodeError, TypeError):
+                reasons = []
+
+        # Build trading site URL
+        token_addr = ct.token_address or ""
+        if ct.platform == "raydium":
+            trade_url = f"https://jup.ag/swap/SOL-{token_addr}" if token_addr else ""
+        else:
+            trade_url = f"https://pump.fun/coin/{token_addr}" if token_addr else ""
+
+        return {
+            "id": ct.id,
+            "token_symbol": ct.token_symbol,
+            "token_address": ct.token_address,
+            "platform": ct.platform or "pumpfun",
+            "trade_url": trade_url,
+            "strategy": ct.strategy,
+            "entry_price": ct.entry_price,
+            "exit_price": ct.exit_price,
+            "entry_amount_sol": ct.entry_amount_sol,
+            "exit_amount_sol": ct.exit_amount_sol,
+            "pnl_sol": ct.pnl_sol,
+            "pnl_percent": ct.pnl_percent,
+            "hold_time_seconds": ct.hold_time_seconds,
+            "signal_reasons": reasons,
+            "exit_reason": ct.exit_reason,
+            "entry_time": ct.entry_time.isoformat() if ct.entry_time else None,
+            "exit_time": ct.exit_time.isoformat() if ct.exit_time else None,
+        }
+
+    def get_closed_trades(self, limit: int = 50, offset: int = 0) -> list[dict]:
+        """Get paginated closed trade history."""
+        trades = self.bot.db.get_closed_trades(limit=limit, offset=offset)
+        return [self._serialize_closed_trade(t) for t in trades]
+
+    def get_closed_trades_count(self) -> int:
+        """Get total number of closed trades."""
+        return self.bot.db.get_closed_trades_count()
+
+    def get_persistent_equity(self, hours: int = 24) -> list[dict]:
+        """Get equity history from database."""
+        snapshots = self.bot.db.get_equity_history(hours=hours)
+        result = []
+        for snap in snapshots:
+            ts = snap.timestamp
+            if ts and ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            result.append({
+                "time": ts.isoformat() if ts else None,
+                "value": snap.portfolio_value,
+                "available_sol": snap.available_sol,
+                "positions_value": snap.positions_value,
+                "total_pnl": snap.total_pnl,
+            })
+        return result

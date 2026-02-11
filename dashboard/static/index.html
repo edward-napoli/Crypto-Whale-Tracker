@@ -94,6 +94,13 @@ tr:hover { background: rgba(255,255,255,0.02); }
 .pnl-pos { color: var(--accent-green); }
 .pnl-neg { color: var(--accent-red); }
 
+.token-link {
+  color: var(--accent-cyan);
+  text-decoration: none;
+  font-weight: 600;
+}
+.token-link:hover { text-decoration: underline; color: #fff; }
+
 .feed {
   max-height: 280px;
   overflow-y: auto;
@@ -121,6 +128,29 @@ tr:hover { background: rgba(255,255,255,0.02); }
 #pie-chart, #equity-chart { width: 100%; height: 280px; }
 
 .ws-status { font-size: 12px; }
+
+/* Trade History */
+.history-row-win { background: rgba(0,212,170,0.03); }
+.history-row-loss { background: rgba(255,71,87,0.03); }
+.trade-reason {
+  font-size: 11px; color: var(--text-secondary); margin-top: 2px;
+  max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.trade-reason:hover { white-space: normal; overflow: visible; }
+
+/* Pagination */
+.pagination {
+  display: flex; justify-content: center; align-items: center; gap: 8px;
+  margin-top: 12px; font-size: 13px;
+}
+.page-btn {
+  background: var(--bg-secondary); color: var(--text-secondary); border: 1px solid var(--border);
+  padding: 4px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;
+  transition: all 0.2s; font-family: inherit;
+}
+.page-btn:hover:not(:disabled) { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+.page-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.page-info { color: var(--text-secondary); font-size: 12px; }
 
 /* Progress Reports */
 .interval-buttons { display: flex; gap: 6px; }
@@ -277,7 +307,7 @@ tr:hover { background: rgba(255,255,255,0.02); }
       <thead>
         <tr>
           <th>Token</th><th>Strategy</th><th>Entry SOL</th><th>Current Value</th>
-          <th>P&L</th><th>P&L %</th><th>Opened</th>
+          <th>P&L</th><th>P&L %</th><th>Hold Time</th>
         </tr>
       </thead>
       <tbody id="positions-body">
@@ -306,6 +336,35 @@ tr:hover { background: rgba(255,255,255,0.02); }
     <div class="card-title">Live Event Feed</div>
     <div class="feed" id="event-feed">
       <div style="color:var(--text-secondary);text-align:center;padding:20px">Waiting for events...</div>
+    </div>
+  </div>
+</div>
+
+<!-- Trade History -->
+<div class="grid" style="padding-top:0">
+  <div class="card full-width">
+    <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">
+      <span>Trade History</span>
+      <span id="history-count" class="page-info"></span>
+    </div>
+    <div style="overflow-x:auto;">
+      <table>
+        <thead>
+          <tr>
+            <th>Time</th><th>Token</th><th>Entry</th><th>Exit</th>
+            <th>P&L (SOL)</th><th>P&L %</th><th>Hold Time</th>
+            <th>Strategy</th><th>Reason</th>
+          </tr>
+        </thead>
+        <tbody id="history-body">
+          <tr><td colspan="9" style="text-align:center;color:var(--text-secondary)">No completed trades yet</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pagination" id="history-pagination" style="display:none;">
+      <button class="page-btn" id="history-prev" onclick="changeHistoryPage(-1)">Prev</button>
+      <span class="page-info" id="history-page-info">Page 1</span>
+      <button class="page-btn" id="history-next" onclick="changeHistoryPage(1)">Next</button>
     </div>
   </div>
 </div>
@@ -385,6 +444,9 @@ tr:hover { background: rgba(255,255,255,0.02); }
 let ws = null;
 let equityData = { x: [], y: [] };
 let firstLoad = true;
+let historyPage = 1;
+let historyTotalPages = 1;
+const HISTORY_PER_PAGE = 25;
 
 // ---- Plotly Config ----
 const plotlyLayout = {
@@ -421,6 +483,10 @@ function fmtPnl(n) {
   if (n == null) return '+0.0000';
   return (n >= 0 ? '+' : '') + n.toFixed(4);
 }
+function fmtPct(n) {
+  if (n == null) return '-';
+  return (n >= 0 ? '+' : '') + n.toFixed(1) + '%';
+}
 function pnlClass(n) { return n >= 0 ? 'pnl-pos' : 'pnl-neg'; }
 function timeAgo(iso) {
   if (!iso) return '-';
@@ -428,6 +494,19 @@ function timeAgo(iso) {
   if (s < 60) return s + 's ago';
   if (s < 3600) return Math.floor(s/60) + 'm ago';
   return Math.floor(s/3600) + 'h ago';
+}
+function fmtHoldTime(seconds) {
+  if (seconds == null) return '-';
+  if (seconds < 60) return seconds + 's';
+  if (seconds < 3600) return Math.floor(seconds/60) + 'm ' + (seconds%60) + 's';
+  const h = Math.floor(seconds/3600);
+  const m = Math.floor((seconds%3600)/60);
+  return h + 'h ' + m + 'm';
+}
+function tokenUrl(address, platform) {
+  if (!address) return '#';
+  if (platform === 'raydium') return 'https://jup.ag/swap/SOL-' + address;
+  return 'https://pump.fun/coin/' + address;
 }
 function shortType(t) {
   const map = {
@@ -488,17 +567,19 @@ function updatePositions(positions) {
     tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary)">No open positions</td></tr>';
     return;
   }
-  tbody.innerHTML = positions.map(p => `
+  tbody.innerHTML = positions.map(p => {
+    const url = tokenUrl(p.token_address, 'pumpfun');
+    return `
     <tr>
-      <td><strong>${p.token_symbol}</strong></td>
+      <td><a href="${url}" target="_blank" rel="noopener" class="token-link">${p.token_symbol}</a></td>
       <td>${p.strategy}</td>
       <td>${fmt(p.entry_amount_sol)}</td>
       <td>${fmt(p.current_value_sol)}</td>
       <td class="${pnlClass(p.unrealized_pnl_sol)}">${fmtPnl(p.unrealized_pnl_sol)}</td>
-      <td class="${pnlClass(p.unrealized_pnl_percent)}">${p.unrealized_pnl_percent != null ? (p.unrealized_pnl_percent >= 0 ? '+' : '') + p.unrealized_pnl_percent.toFixed(1) + '%' : '-'}</td>
+      <td class="${pnlClass(p.unrealized_pnl_percent)}">${fmtPct(p.unrealized_pnl_percent)}</td>
       <td>${timeAgo(p.opened_at)}</td>
-    </tr>
-  `).join('');
+    </tr>`;
+  }).join('');
 }
 
 function updateTrades(trades) {
@@ -507,15 +588,17 @@ function updateTrades(trades) {
     tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-secondary)">No trades yet</td></tr>';
     return;
   }
-  tbody.innerHTML = trades.map(t => `
+  tbody.innerHTML = trades.map(t => {
+    const url = tokenUrl(t.token_address, 'pumpfun');
+    return `
     <tr>
       <td>${timeAgo(t.created_at)}</td>
       <td><span class="badge ${t.trade_type === 'BUY' ? 'badge-buy' : 'badge-sell'}">${t.trade_type}</span></td>
-      <td><strong>${t.token_symbol}</strong></td>
+      <td><a href="${url}" target="_blank" rel="noopener" class="token-link">${t.token_symbol}</a></td>
       <td>${fmt(t.amount_sol)}</td>
       <td>${t.strategy}</td>
-    </tr>
-  `).join('');
+    </tr>`;
+  }).join('');
 }
 
 function updateWhaleStats(s) {
@@ -581,6 +664,71 @@ function updateEventFeed(events) {
       <span>${detail}${sol}</span>
     </div>`;
   }).join('');
+}
+
+// ---- Trade History ----
+async function fetchTradeHistory(page) {
+  try {
+    const resp = await fetch(`/api/trade-history?page=${page}&per_page=${HISTORY_PER_PAGE}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    renderTradeHistory(data);
+  } catch (e) {
+    console.error('Trade history fetch error:', e);
+  }
+}
+
+function renderTradeHistory(data) {
+  const tbody = document.getElementById('history-body');
+  const pagination = document.getElementById('history-pagination');
+  const countEl = document.getElementById('history-count');
+
+  historyPage = data.page;
+  historyTotalPages = data.total_pages;
+
+  countEl.textContent = data.total + ' total trades';
+
+  if (!data.trades || data.trades.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-secondary)">No completed trades yet</td></tr>';
+    pagination.style.display = 'none';
+    return;
+  }
+
+  tbody.innerHTML = data.trades.map(t => {
+    const url = t.trade_url || tokenUrl(t.token_address, t.platform);
+    const rowClass = t.pnl_sol >= 0 ? 'history-row-win' : 'history-row-loss';
+    const reasons = t.signal_reasons && t.signal_reasons.length > 0
+      ? t.signal_reasons.join('; ')
+      : (t.exit_reason || '-');
+    return `
+    <tr class="${rowClass}">
+      <td>${timeAgo(t.exit_time)}</td>
+      <td><a href="${url}" target="_blank" rel="noopener" class="token-link">${t.token_symbol}</a></td>
+      <td>${fmt(t.entry_amount_sol)}</td>
+      <td>${fmt(t.exit_amount_sol)}</td>
+      <td class="${pnlClass(t.pnl_sol)}">${fmtPnl(t.pnl_sol)}</td>
+      <td class="${pnlClass(t.pnl_percent)}"><strong>${fmtPct(t.pnl_percent)}</strong></td>
+      <td>${fmtHoldTime(t.hold_time_seconds)}</td>
+      <td>${t.strategy}</td>
+      <td><div class="trade-reason" title="${reasons}">${reasons}</div></td>
+    </tr>`;
+  }).join('');
+
+  // Pagination controls
+  if (data.total_pages > 1) {
+    pagination.style.display = 'flex';
+    document.getElementById('history-prev').disabled = data.page <= 1;
+    document.getElementById('history-next').disabled = data.page >= data.total_pages;
+    document.getElementById('history-page-info').textContent = `Page ${data.page} of ${data.total_pages}`;
+  } else {
+    pagination.style.display = 'none';
+  }
+}
+
+function changeHistoryPage(delta) {
+  const newPage = historyPage + delta;
+  if (newPage < 1 || newPage > historyTotalPages) return;
+  fetchTradeHistory(newPage);
 }
 
 // ---- Progress Reports ----
@@ -751,12 +899,32 @@ function connectWS() {
 // ---- Init ----
 async function init() {
   try {
+    // Load persistent equity history from DB first
+    const eqResp = await fetch('/api/equity-history?hours=48');
+    if (eqResp.ok) {
+      const eqData = await eqResp.json();
+      if (eqData.history && eqData.history.length > 0) {
+        updateEquityCurve(eqData.history);
+      }
+    }
+  } catch (e) {
+    console.error('Failed to load equity history:', e);
+  }
+
+  try {
     const resp = await fetch('/api/snapshot');
     const data = await resp.json();
     applySnapshot(data);
   } catch (e) {
     console.error('Failed to load initial snapshot:', e);
   }
+
+  // Load trade history
+  fetchTradeHistory(1);
+
+  // Refresh trade history every 30 seconds
+  setInterval(() => fetchTradeHistory(historyPage), 30000);
+
   connectWS();
   // Start progress reports with default 15-minute interval
   selectInterval(15);

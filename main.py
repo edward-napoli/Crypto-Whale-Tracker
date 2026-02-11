@@ -741,12 +741,27 @@ class WhaleTrackerBot:
                 ratio = (signal.strength - strength_floor) / (strength_ceil - strength_floor)
                 position_size = min_size + ratio * (max_size - min_size)
 
+            # Record signal before buy so we can link it to the position
+            db_signal = self.db.add_signal(
+                token_symbol=signal.token_symbol,
+                signal_type=signal.signal_type.value,
+                strategy=signal.strategy,
+                strength=signal.strength,
+                sentiment_score=signal.sentiment_score,
+                volume_score=signal.volume_score,
+                price_at_signal=signal.price,
+                token_address=signal.token_address,
+                reasons=signal.reasons,
+            )
+
             # Execute buy with verified token
             result = await self.trader.buy(
                 token_symbol=signal.token_symbol,
                 token_address=signal.token_address,
                 amount_sol=position_size,
                 strategy=signal.strategy,
+                signal_id=db_signal.id,
+                signal_reasons=signal.reasons,
             )
 
             if result.success:
@@ -756,19 +771,6 @@ class WhaleTrackerBot:
                     result.amount_sol,
                     result.price or 0,
                     strategy=signal.strategy,
-                )
-
-                # Record signal as executed
-                db_signal = self.db.add_signal(
-                    token_symbol=signal.token_symbol,
-                    signal_type=signal.signal_type.value,
-                    strategy=signal.strategy,
-                    strength=signal.strength,
-                    sentiment_score=signal.sentiment_score,
-                    volume_score=signal.volume_score,
-                    price_at_signal=signal.price,
-                    token_address=signal.token_address,
-                    reasons=signal.reasons,
                 )
                 self.db.mark_signal_executed(db_signal.id)
             else:
