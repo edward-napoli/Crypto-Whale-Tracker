@@ -1,0 +1,212 @@
+# Whale Tracker Trading Bot Configuration
+# Primary: On-chain whale/large wallet analysis (~90%)
+# Secondary: Social sentiment confirmation (~10%)
+
+# Reddit collector settings
+reddit:
+  enabled: true
+  subreddits:
+    - solana
+    - memecoin
+    - CryptoCurrency
+    - SolanaMemeCoins
+    - CryptoMoonShots
+  post_limit: 100
+  comment_limit: 50
+  poll_interval_seconds: 60
+
+# Twitter collector settings (requires paid API)
+twitter:
+  enabled: false
+  hashtags:
+    - "#solana"
+    - "#memecoin"
+    - "#pumpfun"
+  influencer_accounts: []
+  poll_interval_seconds: 60
+
+# Discord collector settings
+discord:
+  enabled: false
+  server_ids: []
+  channel_ids: []
+  poll_interval_seconds: 30
+
+# Sentiment analysis settings
+sentiment:
+  # Threshold for positive sentiment (-1 to 1)
+  positive_threshold: 0.1
+  # Threshold for negative sentiment (-1 to 1)
+  negative_threshold: -0.1
+  # Minimum confidence to consider a sentiment valid
+  min_confidence: 0.3
+  # Use VADER (primary) or TextBlob (secondary)
+  analyzer: "vader"
+
+# Trend detection settings
+trending:
+  # Time window for calculating velocity (minutes)
+  velocity_window_minutes: 15
+  # Multiplier for spike detection (vs baseline)
+  spike_multiplier: 1.5
+  # Minimum mentions to consider trending
+  min_mentions: 2
+  # Moving average periods for baseline
+  baseline_periods: 24
+
+# Trading configuration
+trading:
+  # Mode: "paper" for simulation, "live" for real trading
+  mode: "paper"
+  # Strategy: "scalp", "swing", or "both"
+  strategy: "both"
+
+  # Scalp trading settings (quick trades)
+  scalp:
+    # Minimum sentiment score to trigger buy
+    sentiment_threshold: 0.2
+    # Volume spike multiplier to trigger buy
+    volume_spike_multiplier: 1.5
+    # Take profit percentage
+    take_profit_percent: 20
+    # Stop loss percentage
+    stop_loss_percent: 10
+    # Trailing stop percentage (locks in gains)
+    trailing_stop_percent: 5
+    # Maximum hold time in minutes
+    max_hold_minutes: 60
+
+  # Swing trading settings (longer holds)
+  swing:
+    # Minimum sentiment score to trigger buy
+    sentiment_threshold: 0.15
+    # Hours of sustained positive sentiment required
+    sustained_period_hours: 1
+    # Take profit percentage
+    take_profit_percent: 50
+    # Stop loss percentage
+    stop_loss_percent: 20
+    # Trailing stop percentage (locks in gains)
+    trailing_stop_percent: 8
+    # Maximum hold time in hours
+    max_hold_hours: 48
+
+  # Whale / large wallet tracking (PRIMARY signal source, ~90% weight)
+  whale:
+    enabled: true
+    # Known profitable wallet addresses to track from the start
+    initial_wallets: []
+    # Auto-discover profitable wallets from on-chain activity
+    auto_discover: true
+    # Minimum win rate to keep tracking a discovered wallet
+    min_win_rate: 0.6
+    # Minimum trades before scoring a wallet
+    min_trades_for_score: 5
+    # Minimum profit (SOL) on a sell to consider for auto-discovery
+    discovery_profit_threshold: 0.2
+    # SOL amount threshold to consider a buy "large"
+    large_buy_threshold_sol: 0.5
+    # How heavily whale signals weigh vs sentiment (0-1, 0.9 = 90% whale)
+    signal_weight: 0.9
+    # Minimum wallet win rate for a whale buy to generate a signal
+    min_signal_win_rate: 0.5
+    # Prune underperforming wallets every N fast cycles
+    prune_interval_cycles: 1000
+    # Fast cycle interval in milliseconds (whale signal + exit checks)
+    cycle_interval_ms: 250
+    # Run slow sentiment collection every N fast cycles (120 * 250ms = 30s)
+    sentiment_every_n_cycles: 120
+    # Multi-wallet convergence: time window (seconds) to detect multiple whales buying same token
+    convergence_window_s: 300
+    # Multi-wallet convergence: minimum unique wallets needed for signal boost
+    convergence_min_wallets: 2
+    # Token flow: sliding window (seconds) for buy/sell pressure ratio
+    flow_window_s: 300
+    # Wallet cluster: minimum co-occurrences (same token within window) to link wallets
+    cluster_min_cooccurrences: 3
+    # Wallet cluster: co-occurrence detection window (seconds)
+    cluster_cooccurrence_window_s: 60
+    # Minimum avg hold time (minutes) for a wallet to count toward convergence
+    # Filters out scalper wallets that pump-and-dump within seconds
+    convergence_min_hold_time_minutes: 2.0
+    # Emergency exit if token dev/creator wallet sells
+    emergency_exit_on_dev_sell: true
+    # Emergency exit if liquidity pool is removed (rug pull protection)
+    emergency_exit_on_lp_removal: true
+    # Entry delay: wait N seconds after a BUY signal before executing
+    # Filters out quick rug pulls — if token tanks during delay, signal is dropped
+    # Reduced to 5s: catches obvious dev rugs without missing fast-moving PumpFun entries
+    entry_delay_seconds: 5
+    # Auto-buy when PumpFun token graduates to Raydium (bonding curve completes)
+    graduation_sniping_enabled: true
+    # WebSocket URL (use paid RPC for reliable streaming)
+    ws_url: "wss://api.mainnet-beta.solana.com"
+    # PumpPortal WebSocket (free, pre-parsed PumpFun events — primary PumpFun data source)
+    pumpportal_url: "wss://pumpportal.fun/api/data"
+    pumpportal_enabled: true
+    # Keep Solana WS for Raydium-only monitoring (secondary, disable to reduce connections)
+    solana_ws_enabled: true
+
+  # Risk management
+  risk:
+    # Maximum position size in SOL
+    max_position_size_sol: 0.1
+    # Minimum position size in SOL
+    min_position_size_sol: 0.05
+    # Maximum number of concurrent positions
+    max_positions: 3
+    # Maximum portfolio percentage to invest
+    max_portfolio_percent: 60
+    # Minimum SOL to keep in reserve
+    min_reserve_sol: 0.2
+    # Daily loss limit in SOL (stops trading if exceeded)
+    daily_loss_limit_sol: 0.5
+    # Minimum token liquidity in SOL
+    min_liquidity_sol: 1.0
+    # Maximum buys per cycle (reduced from 2 to 1 — fewer, higher-quality entries)
+    max_buys_per_cycle: 1
+    # Cooldown after selling before re-buying same token (minutes)
+    sell_cooldown_minutes: 30
+    # Minimum signal strength to consider (0-100, raised to 45 to filter out marginal single-wallet signals)
+    min_signal_strength: 45
+    # Signal persistence: 1 = act on first signal (whale buys are one-shot events)
+    min_signal_persistence: 1
+    # Signal decay exit: sell if signal drops below this for owned positions
+    # Must be below min_signal_strength (45) to avoid instant exits
+    signal_decay_exit_threshold: 30
+    # Failed verification cache: don't retry failed tokens for N minutes
+    failed_verification_cache_minutes: 60
+
+# Solana network settings
+solana:
+  # RPC endpoint (use private RPC for production)
+  rpc_url: "https://api.mainnet-beta.solana.com"
+  # Commitment level for transactions
+  commitment: "confirmed"
+  # Maximum retries for failed transactions
+  max_retries: 3
+
+# Logging settings
+logging:
+  level: "INFO"
+  # Log to file
+  file_enabled: true
+  file_path: "logs/bot.log"
+  # Maximum log file size in MB
+  max_file_size_mb: 10
+  # Number of backup files to keep
+  backup_count: 5
+
+# Web dashboard
+dashboard:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8080
+  ws_push_interval_ms: 2000
+
+# Database settings
+database:
+  # SQLite database path
+  path: "data/trading_bot.db"
+  # Enable query logging (verbose)
+  echo: false

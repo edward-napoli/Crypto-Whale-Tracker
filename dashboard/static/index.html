@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Whale Tracker Dashboard</title>
+<script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
+<style>
+:root {
+  --bg-primary: #0f0f1a;
+  --bg-secondary: #1a1a2e;
+  --bg-card: #16213e;
+  --text-primary: #e0e0e0;
+  --text-secondary: #8892b0;
+  --accent-green: #00d4aa;
+  --accent-red: #ff4757;
+  --accent-blue: #0078ff;
+  --accent-cyan: #00bcd4;
+  --accent-yellow: #ffa502;
+  --border: #2a2a4a;
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body {
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  min-height: 100vh;
+}
+.header {
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border);
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.header h1 { font-size: 18px; color: var(--accent-cyan); }
+.header-right { display: flex; gap: 16px; align-items: center; font-size: 13px; }
+.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
+.dot-green { background: var(--accent-green); }
+.dot-red { background: var(--accent-red); }
+.dot-yellow { background: var(--accent-yellow); }
+.badge {
+  padding: 2px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; text-transform: uppercase;
+}
+.badge-paper { background: var(--accent-yellow); color: #000; }
+.badge-buy { background: var(--accent-green); color: #000; }
+.badge-sell { background: var(--accent-red); color: #fff; }
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 12px 24px;
+}
+.grid-3 { grid-template-columns: 1fr 1fr 1fr; }
+.full-width { grid-column: 1 / -1; }
+
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+}
+.card-title {
+  font-size: 13px;
+  color: var(--text-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 8px;
+}
+
+.stat-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.stat-item { }
+.stat-label { font-size: 11px; color: var(--text-secondary); }
+.stat-value { font-size: 18px; font-weight: 600; }
+.stat-value.green { color: var(--accent-green); }
+.stat-value.red { color: var(--accent-red); }
+.stat-value.cyan { color: var(--accent-cyan); }
+
+.big-number { font-size: 28px; font-weight: 700; }
+
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th {
+  text-align: left; padding: 6px 8px; color: var(--text-secondary);
+  border-bottom: 1px solid var(--border); font-weight: 500; font-size: 11px;
+  text-transform: uppercase; letter-spacing: 0.5px;
+}
+td { padding: 6px 8px; border-bottom: 1px solid #1a1a2e; }
+tr:hover { background: rgba(255,255,255,0.02); }
+
+.pnl-pos { color: var(--accent-green); }
+.pnl-neg { color: var(--accent-red); }
+
+.feed {
+  max-height: 280px;
+  overflow-y: auto;
+  font-size: 12px;
+}
+.feed-item {
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255,255,255,0.03);
+  display: flex;
+  gap: 8px;
+}
+.feed-time { color: var(--text-secondary); min-width: 60px; }
+.feed-type { min-width: 70px; font-weight: 500; }
+.feed-type.whale_buy { color: var(--accent-green); }
+.feed-type.whale_sell { color: var(--accent-red); }
+.feed-type.new_token { color: var(--accent-cyan); }
+.feed-type.signal_generated { color: var(--accent-yellow); }
+.feed-type.trade_executed { color: #e056fd; }
+.feed-type.dev_sell { color: var(--accent-red); font-weight: 700; }
+
+.feed::-webkit-scrollbar { width: 4px; }
+.feed::-webkit-scrollbar-track { background: var(--bg-card); }
+.feed::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+
+#pie-chart, #equity-chart { width: 100%; height: 280px; }
+
+.ws-status { font-size: 12px; }
+
+/* Progress Reports */
+.interval-buttons { display: flex; gap: 6px; }
+.interval-btn {
+  background: var(--bg-secondary); color: var(--text-secondary); border: 1px solid var(--border);
+  padding: 4px 12px; border-radius: 4px; cursor: pointer; font-size: 12px;
+  transition: all 0.2s; font-family: inherit;
+}
+.interval-btn:hover { border-color: var(--accent-cyan); color: var(--accent-cyan); }
+.interval-btn.active { background: var(--accent-cyan); color: #000; border-color: var(--accent-cyan); font-weight: 600; }
+.report-feed { max-height: 600px; overflow-y: auto; }
+.report-feed::-webkit-scrollbar { width: 4px; }
+.report-feed::-webkit-scrollbar-track { background: var(--bg-card); }
+.report-feed::-webkit-scrollbar-thumb { background: var(--border); border-radius: 2px; }
+.report-placeholder { color: var(--text-secondary); text-align: center; padding: 40px 20px; font-style: italic; }
+.report-card {
+  background: var(--bg-secondary); border: 1px solid var(--border); border-radius: 6px;
+  margin-bottom: 10px; overflow: hidden;
+}
+.report-header {
+  display: flex; justify-content: space-between; align-items: center;
+  padding: 8px 14px; border-bottom: 1px solid var(--border); background: rgba(0,188,212,0.05);
+}
+.report-badge {
+  background: var(--accent-cyan); color: #000; padding: 2px 8px; border-radius: 3px;
+  font-size: 11px; font-weight: 700;
+}
+.report-time { font-size: 12px; color: var(--text-secondary); }
+.report-body { padding: 10px 14px; }
+.report-row {
+  display: flex; gap: 12px; padding: 5px 0; font-size: 13px;
+  border-bottom: 1px solid rgba(255,255,255,0.03);
+}
+.report-row:last-child { border-bottom: none; }
+.report-label {
+  min-width: 80px; font-size: 11px; font-weight: 600; color: var(--accent-cyan);
+  text-transform: uppercase; letter-spacing: 0.5px; padding-top: 2px; flex-shrink: 0;
+}
+.report-content { flex: 1; color: var(--text-primary); line-height: 1.6; }
+.report-detail { color: var(--text-secondary); font-size: 12px; }
+.report-summary {
+  padding: 10px 14px; border-top: 1px solid var(--border);
+  font-size: 13px; color: var(--text-secondary); font-style: italic;
+  background: rgba(0,188,212,0.02); line-height: 1.5;
+}
+.report-countdown { font-size: 11px; color: var(--text-secondary); margin-top: 8px; text-align: center; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <h1>Whale Tracker Dashboard</h1>
+  <div class="header-right">
+    <span id="mode-badge" class="badge badge-paper">PAPER</span>
+    <span><span id="pp-dot" class="status-dot dot-red"></span>PumpPortal</span>
+    <span><span id="ws-dot" class="status-dot dot-red"></span>Solana WS</span>
+    <span>Cycles: <strong id="cycle-count">0</strong></span>
+    <span class="ws-status"><span id="dash-dot" class="status-dot dot-yellow"></span>Dashboard</span>
+  </div>
+</div>
+
+<!-- Charts Row -->
+<div class="grid">
+  <div class="card">
+    <div class="card-title">Investment Allocation</div>
+    <div id="pie-chart"></div>
+  </div>
+  <div class="card">
+    <div class="card-title">Portfolio Value Over Time</div>
+    <div id="equity-chart"></div>
+  </div>
+</div>
+
+<!-- Stats Row -->
+<div class="grid grid-3" style="padding-top:0">
+  <div class="card">
+    <div class="card-title">Portfolio</div>
+    <div class="stat-grid">
+      <div class="stat-item">
+        <div class="stat-label">Available SOL</div>
+        <div class="stat-value cyan" id="available-sol">0.0000</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Positions Value</div>
+        <div class="stat-value" id="positions-value">0.0000</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Total Value</div>
+        <div class="stat-value big-number" id="total-value">1.0000</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Total P&L</div>
+        <div class="stat-value" id="total-pnl">+0.0000</div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-title">Whale Metrics</div>
+    <div class="stat-grid">
+      <div class="stat-item">
+        <div class="stat-label">Tracked Wallets</div>
+        <div class="stat-value" id="tracked-wallets">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Wallets Discovered</div>
+        <div class="stat-value" id="wallets-discovered">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Whale Buys</div>
+        <div class="stat-value green" id="whale-buys">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Whale Sells</div>
+        <div class="stat-value red" id="whale-sells">0</div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-title">Market Stats</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+      <div class="stat-item">
+        <div class="stat-label">Convergence Events</div>
+        <div class="stat-value cyan" id="convergence-events">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Tokens Detected</div>
+        <div class="stat-value" id="tokens-detected">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Graduations</div>
+        <div class="stat-value" id="graduations">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Tokens Tracked</div>
+        <div class="stat-value" id="tokens-tracked">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Wallet Clusters</div>
+        <div class="stat-value" id="clusters">0</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Dev Wallets Known</div>
+        <div class="stat-value" id="dev-wallets">0</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Positions -->
+<div class="grid" style="padding-top:0">
+  <div class="card full-width">
+    <div class="card-title">Open Positions</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Token</th><th>Strategy</th><th>Entry SOL</th><th>Current Value</th>
+          <th>P&L</th><th>P&L %</th><th>Opened</th>
+        </tr>
+      </thead>
+      <tbody id="positions-body">
+        <tr><td colspan="7" style="text-align:center;color:var(--text-secondary)">No open positions</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<!-- Trades + Event Feed -->
+<div class="grid" style="padding-top:0">
+  <div class="card">
+    <div class="card-title">Recent Trades</div>
+    <div style="max-height:280px;overflow-y:auto;">
+      <table>
+        <thead>
+          <tr><th>Time</th><th>Type</th><th>Token</th><th>SOL</th><th>Strategy</th></tr>
+        </thead>
+        <tbody id="trades-body">
+          <tr><td colspan="5" style="text-align:center;color:var(--text-secondary)">No trades yet</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-title">Live Event Feed</div>
+    <div class="feed" id="event-feed">
+      <div style="color:var(--text-secondary);text-align:center;padding:20px">Waiting for events...</div>
+    </div>
+  </div>
+</div>
+
+<!-- Progress Reports -->
+<div class="grid" style="padding-top:0">
+  <div class="card full-width">
+    <div class="card-title" style="display:flex;justify-content:space-between;align-items:center;">
+      <span>Progress Reports</span>
+      <div class="interval-buttons">
+        <button class="interval-btn active" data-interval="15" onclick="selectInterval(15)">15 min</button>
+        <button class="interval-btn" data-interval="30" onclick="selectInterval(30)">30 min</button>
+        <button class="interval-btn" data-interval="60" onclick="selectInterval(60)">1 hour</button>
+        <button class="interval-btn" data-interval="1440" onclick="selectInterval(1440)">Daily</button>
+      </div>
+    </div>
+    <div id="report-feed" class="report-feed">
+      <div class="report-placeholder">Generating first report... Next update in <span id="report-countdown">--:--</span></div>
+    </div>
+  </div>
+</div>
+
+<!-- Strategy Config Card -->
+<div class="grid" style="padding-top:0">
+  <div class="card full-width">
+    <div class="card-title">Active Strategy &amp; Protections</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr 1fr;gap:12px;font-size:13px;">
+      <div>
+        <div class="stat-label">Entry Delay</div>
+        <div class="stat-value cyan" id="cfg-delay" style="font-size:16px">15s</div>
+        <div class="stat-label" style="margin-top:2px">whale-exit check</div>
+      </div>
+      <div>
+        <div class="stat-label">Scalper Filter</div>
+        <div class="stat-value cyan" id="cfg-scalper" style="font-size:16px">2min</div>
+        <div class="stat-label" style="margin-top:2px">min hold time</div>
+      </div>
+      <div>
+        <div class="stat-label">Rug Detection</div>
+        <div class="stat-value green" style="font-size:16px">ON</div>
+        <div class="stat-label" style="margin-top:2px">exit if -50% instant</div>
+      </div>
+      <div>
+        <div class="stat-label">Position Sizing</div>
+        <div class="stat-value cyan" id="cfg-sizing" style="font-size:16px">0.05-0.10</div>
+        <div class="stat-label" style="margin-top:2px">scaled by strength</div>
+      </div>
+      <div>
+        <div class="stat-label">Min Signal</div>
+        <div class="stat-value cyan" style="font-size:16px">45 pts</div>
+        <div class="stat-label" style="margin-top:2px">+ 2 whale convergence</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Top Wallets -->
+<div class="grid" style="padding-top:0">
+  <div class="card full-width">
+    <div class="card-title">Top Tracked Wallets</div>
+    <table>
+      <thead>
+        <tr>
+          <th>Wallet</th><th>Source</th><th>Win Rate</th><th>Trades</th>
+          <th>P&L (SOL)</th><th>Avg Multiplier</th><th>Best Trade</th>
+        </tr>
+      </thead>
+      <tbody id="wallets-body">
+        <tr><td colspan="7" style="text-align:center;color:var(--text-secondary)">Discovering wallets...</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+// ---- State ----
+let ws = null;
+let equityData = { x: [], y: [] };
+let firstLoad = true;
+
+// ---- Plotly Config ----
+const plotlyLayout = {
+  paper_bgcolor: '#16213e',
+  plot_bgcolor: '#16213e',
+  margin: { t: 10, r: 10, b: 30, l: 50 },
+  font: { color: '#8892b0', size: 11 },
+  xaxis: { gridcolor: '#2a2a4a', color: '#8892b0' },
+  yaxis: { gridcolor: '#2a2a4a', color: '#8892b0' },
+};
+const plotlyConfig = { displayModeBar: false, responsive: true };
+
+// Init empty charts
+Plotly.newPlot('pie-chart', [{
+  type: 'pie', labels: ['Available SOL'], values: [1],
+  marker: { colors: ['#2a2a4a'] },
+  textinfo: 'label+percent', textfont: { color: '#e0e0e0', size: 12 },
+  hole: 0.4,
+}], { ...plotlyLayout, showlegend: false }, plotlyConfig);
+
+Plotly.newPlot('equity-chart', [{
+  x: [], y: [], type: 'scatter', mode: 'lines',
+  line: { color: '#00bcd4', width: 2 },
+  fill: 'tozeroy', fillcolor: 'rgba(0,188,212,0.1)',
+}], {
+  ...plotlyLayout,
+  yaxis: { ...plotlyLayout.yaxis, title: 'SOL' },
+  xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+}, plotlyConfig);
+
+// ---- Helpers ----
+function fmt(n, d=4) { return n != null ? n.toFixed(d) : '0.0000'; }
+function fmtPnl(n) {
+  if (n == null) return '+0.0000';
+  return (n >= 0 ? '+' : '') + n.toFixed(4);
+}
+function pnlClass(n) { return n >= 0 ? 'pnl-pos' : 'pnl-neg'; }
+function timeAgo(iso) {
+  if (!iso) return '-';
+  const s = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return s + 's ago';
+  if (s < 3600) return Math.floor(s/60) + 'm ago';
+  return Math.floor(s/3600) + 'h ago';
+}
+function shortType(t) {
+  const map = {
+    'new_token': 'NEW TOKEN', 'whale_buy': 'WHALE BUY', 'whale_sell': 'WHALE SELL',
+    'signal_generated': 'SIGNAL', 'trade_executed': 'TRADE', 'dev_sell': 'DEV SELL',
+    'token_graduated': 'GRADUATED', 'whale_convergence': 'CONVERGE',
+    'position_opened': 'POS OPEN', 'position_closed': 'POS CLOSE',
+  };
+  return map[t] || t.toUpperCase();
+}
+
+// ---- Updaters ----
+function updatePortfolio(p) {
+  document.getElementById('available-sol').textContent = fmt(p.available_sol);
+  document.getElementById('positions-value').textContent = fmt(p.positions_value_sol);
+  document.getElementById('total-value').textContent = fmt(p.total_value_sol);
+  const pnlEl = document.getElementById('total-pnl');
+  pnlEl.textContent = fmtPnl(p.total_pnl_sol) + ' (' + (p.total_pnl_percent >= 0 ? '+' : '') + p.total_pnl_percent.toFixed(1) + '%)';
+  pnlEl.className = 'stat-value ' + (p.total_pnl_sol >= 0 ? 'green' : 'red');
+}
+
+function updatePieChart(p) {
+  const labels = ['Available SOL'];
+  const values = [p.available_sol];
+  const colors = ['#2a2a4a'];
+  const palette = ['#00d4aa','#0078ff','#ffa502','#e056fd','#ff4757','#00bcd4','#2ed573','#ff6b81'];
+  p.positions.forEach((pos, i) => {
+    labels.push(pos.token_symbol);
+    values.push(pos.current_value_sol || pos.entry_amount_sol);
+    colors.push(palette[i % palette.length]);
+  });
+  Plotly.react('pie-chart', [{
+    type: 'pie', labels, values,
+    marker: { colors },
+    textinfo: 'label+percent', textfont: { color: '#e0e0e0', size: 12 },
+    hole: 0.4,
+  }], { ...plotlyLayout, showlegend: false }, plotlyConfig);
+}
+
+function updateEquityCurve(history) {
+  if (!history || history.length === 0) return;
+  const x = history.map(h => h.time);
+  const y = history.map(h => h.value);
+  Plotly.react('equity-chart', [{
+    x, y, type: 'scatter', mode: 'lines',
+    line: { color: '#00bcd4', width: 2 },
+    fill: 'tozeroy', fillcolor: 'rgba(0,188,212,0.1)',
+  }], {
+    ...plotlyLayout,
+    yaxis: { ...plotlyLayout.yaxis, title: 'SOL' },
+    xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+  }, plotlyConfig);
+}
+
+function updatePositions(positions) {
+  const tbody = document.getElementById('positions-body');
+  if (!positions || positions.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary)">No open positions</td></tr>';
+    return;
+  }
+  tbody.innerHTML = positions.map(p => `
+    <tr>
+      <td><strong>${p.token_symbol}</strong></td>
+      <td>${p.strategy}</td>
+      <td>${fmt(p.entry_amount_sol)}</td>
+      <td>${fmt(p.current_value_sol)}</td>
+      <td class="${pnlClass(p.unrealized_pnl_sol)}">${fmtPnl(p.unrealized_pnl_sol)}</td>
+      <td class="${pnlClass(p.unrealized_pnl_percent)}">${p.unrealized_pnl_percent != null ? (p.unrealized_pnl_percent >= 0 ? '+' : '') + p.unrealized_pnl_percent.toFixed(1) + '%' : '-'}</td>
+      <td>${timeAgo(p.opened_at)}</td>
+    </tr>
+  `).join('');
+}
+
+function updateTrades(trades) {
+  const tbody = document.getElementById('trades-body');
+  if (!trades || trades.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--text-secondary)">No trades yet</td></tr>';
+    return;
+  }
+  tbody.innerHTML = trades.map(t => `
+    <tr>
+      <td>${timeAgo(t.created_at)}</td>
+      <td><span class="badge ${t.trade_type === 'BUY' ? 'badge-buy' : 'badge-sell'}">${t.trade_type}</span></td>
+      <td><strong>${t.token_symbol}</strong></td>
+      <td>${fmt(t.amount_sol)}</td>
+      <td>${t.strategy}</td>
+    </tr>
+  `).join('');
+}
+
+function updateWhaleStats(s) {
+  document.getElementById('tracked-wallets').textContent = s.tracked_wallets || 0;
+  document.getElementById('wallets-discovered').textContent = s.wallets_discovered || 0;
+  document.getElementById('whale-buys').textContent = s.whale_buys || 0;
+  document.getElementById('whale-sells').textContent = s.whale_sells || 0;
+}
+
+function updateMarketStats(s, tokenStats) {
+  document.getElementById('tokens-tracked').textContent = s.tokens_tracked || 0;
+  document.getElementById('convergence-events').textContent = s.convergence_events || 0;
+  document.getElementById('clusters').textContent = s.active_clusters || s.clusters_formed || 0;
+  document.getElementById('dev-wallets').textContent = s.dev_wallets_tracked || s.dev_wallets || 0;
+  if (tokenStats) {
+    document.getElementById('tokens-detected').textContent = tokenStats.tokens_detected || 0;
+    document.getElementById('graduations').textContent = tokenStats.graduations_detected || 0;
+  }
+}
+
+function updateBotState(s) {
+  document.getElementById('cycle-count').textContent = s.cycle_count || 0;
+  document.getElementById('pp-dot').className = 'status-dot ' + (s.pumpportal_connected ? 'dot-green' : 'dot-red');
+  document.getElementById('ws-dot').className = 'status-dot ' + (s.ws_connected ? 'dot-green' : 'dot-red');
+  if (s.mode) {
+    const badge = document.getElementById('mode-badge');
+    badge.textContent = s.mode.toUpperCase();
+    badge.className = 'badge badge-paper';
+  }
+  // Update strategy config card
+  const delayEl = document.getElementById('cfg-delay');
+  if (delayEl && s.entry_delay_seconds != null) delayEl.textContent = s.entry_delay_seconds + 's';
+}
+
+function updateTopWallets(wallets) {
+  const tbody = document.getElementById('wallets-body');
+  if (!wallets || wallets.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary)">Discovering wallets...</td></tr>';
+    return;
+  }
+  tbody.innerHTML = wallets.map(w => `
+    <tr>
+      <td><strong>${w.alias || w.address}</strong></td>
+      <td>${w.reason}</td>
+      <td>${(w.win_rate * 100).toFixed(0)}%</td>
+      <td>${w.total_trades}</td>
+      <td class="${pnlClass(w.total_pnl_sol)}">${fmtPnl(w.total_pnl_sol)}</td>
+      <td>${w.avg_win_multiplier.toFixed(1)}x</td>
+      <td class="pnl-pos">${fmtPnl(w.best_trade_pnl)}</td>
+    </tr>
+  `).join('');
+}
+
+function updateEventFeed(events) {
+  const feed = document.getElementById('event-feed');
+  if (!events || events.length === 0) return;
+  feed.innerHTML = events.slice(0, 50).map(e => {
+    const detail = e.data.symbol || e.data.token_symbol || e.data.mint_address?.slice(0,8) || '';
+    const sol = e.data.sol_amount ? ` ${fmt(e.data.sol_amount, 2)} SOL` : '';
+    return `<div class="feed-item">
+      <span class="feed-time">${timeAgo(e.timestamp)}</span>
+      <span class="feed-type ${e.type}">${shortType(e.type)}</span>
+      <span>${detail}${sol}</span>
+    </div>`;
+  }).join('');
+}
+
+// ---- Progress Reports ----
+let reportTimer = null;
+let reportMinutes = 15;
+let reportList = [];
+let countdownTimer = null;
+let nextReportAt = 0;
+
+function selectInterval(minutes) {
+  reportMinutes = minutes;
+  document.querySelectorAll('.interval-btn').forEach(b => b.classList.remove('active'));
+  const btn = document.querySelector(`[data-interval="${minutes}"]`);
+  if (btn) btn.classList.add('active');
+
+  if (reportTimer) clearInterval(reportTimer);
+  if (countdownTimer) clearInterval(countdownTimer);
+
+  // Fetch first report immediately
+  fetchReport();
+
+  // Schedule subsequent reports
+  reportTimer = setInterval(fetchReport, minutes * 60 * 1000);
+  nextReportAt = Date.now() + minutes * 60 * 1000;
+  countdownTimer = setInterval(updateCountdown, 1000);
+}
+
+async function fetchReport() {
+  try {
+    const resp = await fetch(`/api/report?interval=${reportMinutes}`);
+    if (!resp.ok) return;
+    const report = await resp.json();
+    reportList.unshift(report);
+    if (reportList.length > 50) reportList.pop();
+    renderReports();
+    // Reset countdown
+    nextReportAt = Date.now() + reportMinutes * 60 * 1000;
+  } catch (e) {
+    console.error('Report fetch error:', e);
+  }
+}
+
+function updateCountdown() {
+  const el = document.getElementById('report-countdown');
+  if (!el) return;
+  const remaining = Math.max(0, Math.floor((nextReportAt - Date.now()) / 1000));
+  const m = Math.floor(remaining / 60);
+  const s = remaining % 60;
+  el.textContent = `${m}:${s.toString().padStart(2, '0')}`;
+}
+
+function fmtReportTime(iso) {
+  return new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+}
+
+function renderReports() {
+  const feed = document.getElementById('report-feed');
+  if (reportList.length === 0) {
+    feed.innerHTML = '<div class="report-placeholder">Generating first report...</div>';
+    return;
+  }
+
+  const countdownHtml = `<div class="report-countdown">Next report in <span id="report-countdown">--:--</span></div>`;
+
+  feed.innerHTML = countdownHtml + reportList.map(r => {
+    const p = r.sections.portfolio;
+    const t = r.sections.trading;
+    const w = r.sections.whale;
+    const m = r.sections.market;
+    const sig = r.sections.signals;
+    const positions = r.sections.positions;
+
+    // Portfolio line
+    const valueStr = p.value.toFixed(4);
+    const changeDir = p.value_change >= 0 ? '+' : '';
+    const changeStr = r.has_baseline ? ` (${changeDir}${p.value_change.toFixed(4)})` : '';
+    const pnlDir = p.pnl >= 0 ? '+' : '';
+    const portfolioLine = `<strong>${valueStr}</strong> SOL${changeStr} &middot; P&L: <span class="${p.pnl >= 0 ? 'pnl-pos' : 'pnl-neg'}">${pnlDir}${p.pnl.toFixed(4)}</span> (${p.pnl_percent >= 0 ? '+' : ''}${p.pnl_percent.toFixed(1)}%)`;
+
+    // Trading line
+    let tradingLine = '<span class="report-detail">No trades executed this period</span>';
+    if (t.buys > 0 || t.sells > 0) {
+      const parts = [];
+      if (t.buys > 0) parts.push(`<span class="pnl-pos">${t.buys} buy${t.buys > 1 ? 's' : ''}</span>: ${t.buy_details.join(', ')}`);
+      if (t.sells > 0) parts.push(`<span class="pnl-neg">${t.sells} sell${t.sells > 1 ? 's' : ''}</span>: ${t.sell_details.join(', ')}`);
+      tradingLine = parts.join(' &middot; ');
+    }
+
+    // Whale line
+    const whaleLine = `${w.buys_delta} buys, ${w.sells_delta} sells observed &middot; ${w.new_wallets} new wallet${w.new_wallets !== 1 ? 's' : ''} &middot; Tracking <strong>${w.tracked_total}</strong> &middot; ${w.convergence_delta} convergence`;
+
+    // Market line
+    const marketLine = `${m.new_tokens} new tokens &middot; ${m.graduations} graduations &middot; ${m.clusters} clusters &middot; ${m.dev_wallets} dev wallets`;
+
+    // Signals line
+    const sigLine = `${sig.delayed} in delay queue (${sig.entry_delay_s}s wait)`;
+
+    // Positions line
+    let posLine = '<span class="report-detail">No open positions</span>';
+    if (positions.length > 0) {
+      posLine = positions.map(pos => {
+        const pp = pos.pnl_percent != null ? ` (${pos.pnl_percent >= 0 ? '+' : ''}${pos.pnl_percent.toFixed(1)}%)` : '';
+        return `<strong>${pos.symbol}</strong>: ${pos.current_value.toFixed(4)} SOL<span class="${pos.pnl_sol >= 0 ? 'pnl-pos' : 'pnl-neg'}">${pp}</span>`;
+      }).join(' &middot; ');
+    }
+
+    return `
+    <div class="report-card">
+      <div class="report-header">
+        <span class="report-badge">${r.interval_label}</span>
+        <span class="report-time">${fmtReportTime(r.period_start)} &rarr; ${fmtReportTime(r.period_end)}</span>
+      </div>
+      <div class="report-body">
+        <div class="report-row"><span class="report-label">Portfolio</span><span class="report-content">${portfolioLine}</span></div>
+        <div class="report-row"><span class="report-label">Trading</span><span class="report-content">${tradingLine}</span></div>
+        <div class="report-row"><span class="report-label">Whales</span><span class="report-content">${whaleLine}</span></div>
+        <div class="report-row"><span class="report-label">Market</span><span class="report-content">${marketLine}</span></div>
+        <div class="report-row"><span class="report-label">Signals</span><span class="report-content">${sigLine}</span></div>
+        <div class="report-row"><span class="report-label">Positions</span><span class="report-content">${posLine}</span></div>
+      </div>
+      <div class="report-summary">${r.summary}</div>
+    </div>`;
+  }).join('');
+}
+
+// ---- Full Update ----
+function applySnapshot(data) {
+  updatePortfolio(data.portfolio);
+  updatePieChart(data.portfolio);
+  updatePositions(data.portfolio.positions);
+  updateTrades(data.trades);
+  updateWhaleStats(data.whale_stats || {});
+  updateMarketStats(data.market_stats || {}, data.token_stats || {});
+  updateBotState(data.bot_state || {});
+  updateEventFeed(data.recent_events || []);
+  if (data.equity_history) updateEquityCurve(data.equity_history);
+  if (data.top_wallets) updateTopWallets(data.top_wallets);
+}
+
+// ---- WebSocket ----
+function connectWS() {
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+  ws.onopen = () => {
+    document.getElementById('dash-dot').className = 'status-dot dot-green';
+    // Send keepalive pings
+    setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 30000);
+  };
+
+  ws.onmessage = (event) => {
+    const msg = JSON.parse(event.data);
+    if (msg.type === 'state_update') {
+      applySnapshot(msg.data);
+    }
+  };
+
+  ws.onclose = () => {
+    document.getElementById('dash-dot').className = 'status-dot dot-red';
+    setTimeout(connectWS, 3000);
+  };
+
+  ws.onerror = () => {
+    document.getElementById('dash-dot').className = 'status-dot dot-red';
+  };
+}
+
+// ---- Init ----
+async function init() {
+  try {
+    const resp = await fetch('/api/snapshot');
+    const data = await resp.json();
+    applySnapshot(data);
+  } catch (e) {
+    console.error('Failed to load initial snapshot:', e);
+  }
+  connectWS();
+  // Start progress reports with default 15-minute interval
+  selectInterval(15);
+}
+
+init();
+</script>
+</body>
+</html>

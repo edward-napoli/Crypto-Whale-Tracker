@@ -1,0 +1,104 @@
+# Crypto Sentiment Trading Bot - IMPROVED LIBERAL Configuration
+# Aggressive settings with better risk management
+
+# Reddit collector settings
+reddit:
+  enabled: true
+  subreddits:
+    - solana
+    - memecoin
+    - CryptoCurrency
+    - SolanaMemeCoins
+    - CryptoMoonShots
+  post_limit: 150
+  comment_limit: 75
+  poll_interval_seconds: 30  # Faster polling
+
+# Twitter collector settings (requires paid API)
+twitter:
+  enabled: false
+  hashtags:
+    - "#solana"
+    - "#memecoin"
+    - "#pumpfun"
+  influencer_accounts: []
+  poll_interval_seconds: 30
+
+# Discord collector settings
+discord:
+  enabled: false
+  server_ids: []
+  channel_ids: []
+  poll_interval_seconds: 30
+
+# Sentiment analysis settings - LIBERAL
+sentiment:
+  positive_threshold: 0.05
+  negative_threshold: -0.05
+  min_confidence: 0.2
+  analyzer: "vader"
+
+# Trend detection settings - LIBERAL
+trending:
+  velocity_window_minutes: 10
+  spike_multiplier: 1.2
+  min_mentions: 1
+  baseline_periods: 12
+
+# Trading configuration - IMPROVED LIBERAL
+trading:
+  mode: "paper"
+  strategy: "both"
+
+  # Scalp trading - with trailing stop
+  scalp:
+    sentiment_threshold: 0.15  # Slightly higher than before
+    volume_spike_multiplier: 1.3
+    take_profit_percent: 15
+    stop_loss_percent: 8  # Tighter stop loss
+    trailing_stop_percent: 5  # NEW: Lock in gains
+    max_hold_minutes: 30  # Shorter to reduce churn
+
+  # Swing trading - with trailing stop
+  swing:
+    sentiment_threshold: 0.12
+    sustained_period_hours: 0.5
+    take_profit_percent: 30
+    stop_loss_percent: 12  # Tighter stop loss
+    trailing_stop_percent: 8  # NEW: Lock in gains
+    max_hold_hours: 24
+
+  # Risk management - IMPROVED
+  risk:
+    max_position_size_sol: 0.15  # Slightly smaller positions
+    min_position_size_sol: 0.05  # Minimum for flexible sizing
+    max_positions: 5
+    max_portfolio_percent: 70  # Never invest more than 70%
+    min_reserve_sol: 0.15  # Always keep 0.15 SOL reserve
+    daily_loss_limit_sol: 0.8
+    min_liquidity_sol: 0.5
+    max_buys_per_cycle: 2  # Limit new positions per cycle
+    sell_cooldown_minutes: 20  # Prevent immediate re-buy after sell
+    min_signal_strength: 45  # Only take strong signals
+    min_signal_persistence: 1  # Liberal: only 1 cycle required
+    signal_decay_exit_threshold: 30  # Liberal: lower threshold
+    failed_verification_cache_minutes: 30  # Liberal: shorter cache
+
+# Solana network settings
+solana:
+  rpc_url: "https://api.mainnet-beta.solana.com"
+  commitment: "confirmed"
+  max_retries: 3
+
+# Logging settings
+logging:
+  level: "INFO"
+  file_enabled: true
+  file_path: "logs/bot.log"
+  max_file_size_mb: 10
+  backup_count: 5
+
+# Database settings
+database:
+  path: "data/trading_bot.db"
+  echo: false
