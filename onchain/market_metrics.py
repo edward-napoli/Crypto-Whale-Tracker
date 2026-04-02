@@ -71,6 +71,7 @@ class _TradeRecord:
     token_symbol: str
     is_buy: bool
     sol_amount: float
+    token_amount: float  # needed for price derivation (sol/token)
     timestamp: float  # time.time() for fast comparison
 
 
@@ -136,6 +137,7 @@ class MarketMetrics:
         token_symbol: str,
         is_buy: bool,
         sol_amount: float,
+        token_amount: float = 0.0,
     ) -> None:
         """Record a trade into all tracking windows."""
         now = time.time()
@@ -145,6 +147,7 @@ class MarketMetrics:
             token_symbol=token_symbol,
             is_buy=is_buy,
             sol_amount=sol_amount,
+            token_amount=token_amount,
             timestamp=now,
         )
 
@@ -299,6 +302,79 @@ class MarketMetrics:
         if created is None:
             return None
         return time.time() - created
+
+    def get_price_trajectory(self, token_mint: str, window_s: int = 30) -> Optional[dict]:
+        """Compute price trajectory from recent trade data.
+
+        Returns dict with peak_price, current_price, drop_from_peak_pct,
+        price_trend ('rising'/'falling'/'stable'), sample_count.
+        Returns None if insufficient data (<3 trades with price info).
+        """
+        self._prune_old_trades(token_mint)
+        now = time.time()
+        cutoff = now - window_s
+
+        prices = []
+        for trade in self._trades.get(token_mint, []):
+            if trade.timestamp < cutoff:
+                continue
+            if trade.sol_amount > 0 and trade.token_amount > 0:
+                implied_price = trade.sol_amount / trade.token_amount
+                prices.append((trade.timestamp, implied_price))
+
+        if len(prices) < 3:
+            return None
+
+        prices.sort(key=lambda x: x[0])
+        peak_price = max(p for _, p in prices)
+        current_price = prices[-1][1]
+
+        drop_from_peak_pct = ((peak_price - current_price) / peak_price) * 100 if peak_price > 0 else 0
+
+        # Trend: compare first half avg to second half avg
+        mid = len(prices) // 2
+        first_half_avg = sum(p for _, p in prices[:mid]) / mid if mid > 0 else current_price
+        second_half_avg = sum(p for _, p in prices[mid:]) / (len(prices) - mid)
+
+        if second_half_avg > first_half_avg * 1.05:
+            trend = "rising"
+        elif second_half_avg < first_half_avg * 0.95:
+            trend = "falling"
+        else:
+            trend = "stable"
+
+        return {
+            "peak_price": peak_price,
+            "current_price": current_price,
+            "drop_from_peak_pct": drop_from_peak_pct,
+            "price_trend": trend,
+            "sample_count": len(prices),
+        }
+
+    def get_token_pump_multiple(self, token_mint: str) -> Optional[float]:
+        """Get how much a token has pumped from its first observed price.
+
+        Returns the ratio current_price / first_price (e.g. 5.0 = 5x pump).
+        Returns None if fewer than 2 price-bearing trades exist.
+        """
+        trades = self._trades.get(token_mint)
+        if not trades:
+            return None
+
+        # Collect all trades with valid price data (sol > 0 and token > 0)
+        first_price = None
+        last_price = None
+        for trade in trades:
+            if trade.sol_amount > 0 and trade.token_amount > 0:
+                price = trade.sol_amount / trade.token_amount
+                if first_price is None:
+                    first_price = price
+                last_price = price
+
+        if first_price is None or last_price is None or first_price <= 0:
+            return None
+
+        return last_price / first_price
 
     def get_wallet_cluster(self, wallet: str) -> Optional[set[str]]:
         """Get the cluster a wallet belongs to (if any)."""

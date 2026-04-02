@@ -159,10 +159,13 @@ class ClosedTrade(Base):
     exit_reason = Column(String(200))
     entry_time = Column(DateTime, nullable=False)
     exit_time = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    price_history = Column(Text)  # JSON: list of [epoch_seconds, price_sol] pairs
+    session_id = Column(Integer, nullable=True)  # FK to trading_sessions.id
 
     __table_args__ = (
         Index("idx_closed_trades_exit_time", "exit_time"),
         Index("idx_closed_trades_token", "token_symbol"),
+        Index("idx_closed_trades_session", "session_id"),
     )
 
 
@@ -177,9 +180,11 @@ class EquitySnapshot(Base):
     available_sol = Column(Float, nullable=False)
     positions_value = Column(Float, default=0.0)
     total_pnl = Column(Float, default=0.0)
+    session_id = Column(Integer, nullable=True)
 
     __table_args__ = (
         Index("idx_equity_timestamp", "timestamp"),
+        Index("idx_equity_session", "session_id"),
     )
 
 
@@ -231,6 +236,39 @@ class TrackedWalletRow(Base):
     __table_args__ = (
         Index("idx_tracked_wallets_candidate", "is_candidate"),
         Index("idx_tracked_wallets_active", "is_active"),
+    )
+
+
+class SignalGrade(Base):
+    """Tracks win/loss rates per signal reason for feedback loop."""
+
+    __tablename__ = "signal_grades"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    reason_text = Column(String(200), nullable=False, unique=True)
+    trade_count = Column(Integer, default=0)
+    win_count = Column(Integer, default=0)
+    total_pnl_sol = Column(Float, default=0.0)
+    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_signal_grades_reason", "reason_text"),
+    )
+
+
+class TradingSession(Base):
+    """Represents a single paper trading session."""
+
+    __tablename__ = "trading_sessions"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    started_at = Column(DateTime, nullable=False, default=lambda: datetime.now(timezone.utc))
+    ended_at = Column(DateTime, nullable=True)
+    initial_balance = Column(Float, nullable=False, default=1.0)
+    final_balance = Column(Float, nullable=True)
+
+    __table_args__ = (
+        Index("idx_sessions_started", "started_at"),
     )
 
 
@@ -580,6 +618,29 @@ class Database:
                     return True
             return False
 
+    def get_position_by_address(self, token_address: str) -> Optional["Position"]:
+        """Look up an open position by token_address (for real-time WebSocket exit checks)."""
+        with self.get_session() as session:
+            return (
+                session.query(Position)
+                .filter(Position.token_address == token_address)
+                .first()
+            )
+
+    def update_position_stop_loss(self, token_symbol: str, stop_loss_price: float) -> bool:
+        """Update the stop loss price for a position (used for breakeven lock)."""
+        with self.get_session() as session:
+            position = (
+                session.query(Position)
+                .filter(Position.token_symbol == token_symbol.upper())
+                .first()
+            )
+            if position:
+                position.stop_loss_price = stop_loss_price
+                session.commit()
+                return True
+            return False
+
     def get_last_sell_time(self, token_symbol: str) -> Optional[datetime]:
         """Get the last time a token was sold (for sell cooldown)."""
         with self.get_session() as session:
@@ -790,6 +851,42 @@ class Database:
                 return True
             return False
 
+    # Session operations
+
+    def create_session(self, initial_balance: float = 1.0) -> TradingSession:
+        """Create a new trading session."""
+        with self.get_session() as session:
+            ts = TradingSession(initial_balance=initial_balance)
+            session.add(ts)
+            session.commit()
+            session.refresh(ts)
+            return ts
+
+    def end_session(self, session_id: int, final_balance: float) -> None:
+        """Mark a trading session as ended."""
+        with self.get_session() as session:
+            ts = session.query(TradingSession).filter(TradingSession.id == session_id).first()
+            if ts:
+                ts.ended_at = datetime.now(timezone.utc)
+                ts.final_balance = final_balance
+                session.commit()
+
+    def get_all_sessions(self) -> list[TradingSession]:
+        """Get all trading sessions, most recent first."""
+        with self.get_session() as session:
+            return (
+                session.query(TradingSession)
+                .order_by(TradingSession.started_at.desc())
+                .all()
+            )
+
+    def clear_signal_grades(self) -> int:
+        """Delete all signal grades (used on session reset). Returns count deleted."""
+        with self.get_session() as session:
+            count = session.query(SignalGrade).delete()
+            session.commit()
+            return count
+
     # Closed trade operations
 
     def add_closed_trade(
@@ -808,6 +905,8 @@ class Database:
         signal_reasons: Optional[list[str]] = None,
         exit_reason: Optional[str] = None,
         entry_time: Optional[datetime] = None,
+        price_history: Optional[list] = None,
+        session_id: Optional[int] = None,
     ) -> ClosedTrade:
         """Record a completed trade round trip."""
         with self.get_session() as session:
@@ -826,6 +925,8 @@ class Database:
                 signal_reasons=json.dumps(signal_reasons) if signal_reasons else None,
                 exit_reason=exit_reason,
                 entry_time=entry_time or datetime.now(timezone.utc),
+                price_history=json.dumps(price_history) if price_history else None,
+                session_id=session_id,
             )
             session.add(closed)
             session.commit()
@@ -836,21 +937,27 @@ class Database:
         self,
         limit: int = 50,
         offset: int = 0,
+        session_id: Optional[int] = None,
     ) -> list[ClosedTrade]:
         """Get paginated closed trade history (most recent first)."""
         with self.get_session() as session:
+            query = session.query(ClosedTrade)
+            if session_id is not None:
+                query = query.filter(ClosedTrade.session_id == session_id)
             return (
-                session.query(ClosedTrade)
-                .order_by(ClosedTrade.exit_time.desc())
+                query.order_by(ClosedTrade.exit_time.desc())
                 .offset(offset)
                 .limit(limit)
                 .all()
             )
 
-    def get_closed_trades_count(self) -> int:
+    def get_closed_trades_count(self, session_id: Optional[int] = None) -> int:
         """Get total number of closed trades."""
         with self.get_session() as session:
-            return session.query(ClosedTrade).count()
+            query = session.query(ClosedTrade)
+            if session_id is not None:
+                query = query.filter(ClosedTrade.session_id == session_id)
+            return query.count()
 
     # Equity snapshot operations
 
@@ -860,6 +967,7 @@ class Database:
         available_sol: float,
         positions_value: float = 0.0,
         total_pnl: float = 0.0,
+        session_id: Optional[int] = None,
     ) -> EquitySnapshot:
         """Record a portfolio value snapshot."""
         with self.get_session() as session:
@@ -868,27 +976,254 @@ class Database:
                 available_sol=available_sol,
                 positions_value=positions_value,
                 total_pnl=total_pnl,
+                session_id=session_id,
             )
             session.add(snap)
             session.commit()
             session.refresh(snap)
             return snap
 
-    def get_equity_history(self, hours: int = 24) -> list[EquitySnapshot]:
+    def get_equity_history(self, hours: int = 24, session_id: Optional[int] = None) -> list[EquitySnapshot]:
         """Get equity snapshots for the last N hours."""
         since = datetime.now(timezone.utc) - timedelta(hours=hours)
         with self.get_session() as session:
-            return (
-                session.query(EquitySnapshot)
-                .filter(EquitySnapshot.timestamp >= since)
-                .order_by(EquitySnapshot.timestamp.asc())
-                .all()
-            )
+            query = session.query(EquitySnapshot).filter(EquitySnapshot.timestamp >= since)
+            if session_id is not None:
+                query = query.filter(EquitySnapshot.session_id == session_id)
+            return query.order_by(EquitySnapshot.timestamp.asc()).all()
 
     def get_signal_by_id(self, signal_id: int) -> Optional[Signal]:
         """Fetch a signal by ID."""
         with self.get_session() as session:
             return session.query(Signal).filter(Signal.id == signal_id).first()
+
+    # --- Adaptive Time-of-Day (S2) ---
+
+    def get_hourly_win_rates(self, hours_back: int = 48) -> dict[int, dict]:
+        """Get win rates grouped by hour of day from recent closed trades.
+
+        Returns: {hour: {'wins': int, 'total': int, 'win_rate': float}}
+        """
+        from sqlalchemy import text
+        since = datetime.now(timezone.utc) - timedelta(hours=hours_back)
+        result: dict[int, dict] = {}
+        with self.get_session() as session:
+            rows = session.query(ClosedTrade).filter(
+                ClosedTrade.exit_time >= since
+            ).all()
+            for trade in rows:
+                if trade.exit_time is None:
+                    continue
+                hour = trade.exit_time.hour
+                if hour not in result:
+                    result[hour] = {"wins": 0, "total": 0, "win_rate": 0.0}
+                result[hour]["total"] += 1
+                if trade.pnl_sol and trade.pnl_sol > 0:
+                    result[hour]["wins"] += 1
+            for hour in result:
+                t = result[hour]["total"]
+                result[hour]["win_rate"] = result[hour]["wins"] / t if t > 0 else 0.0
+        return result
+
+    # --- Signal Grading (S5) ---
+
+    def update_signal_grades(self, reasons: list[str], is_win: bool, pnl: float) -> None:
+        """Update signal grade stats for each reason string."""
+        with self.get_session() as session:
+            for reason_text in reasons:
+                if not reason_text or len(reason_text) > 200:
+                    continue
+                grade = session.query(SignalGrade).filter(
+                    SignalGrade.reason_text == reason_text
+                ).first()
+                if grade:
+                    grade.trade_count += 1
+                    if is_win:
+                        grade.win_count += 1
+                    grade.total_pnl_sol += pnl
+                else:
+                    grade = SignalGrade(
+                        reason_text=reason_text,
+                        trade_count=1,
+                        win_count=1 if is_win else 0,
+                        total_pnl_sol=pnl,
+                    )
+                    session.add(grade)
+            session.commit()
+
+    def get_signal_grades(self, min_trades: int = 3) -> list[SignalGrade]:
+        """Get signal grades with at least min_trades, sorted by win rate descending."""
+        with self.get_session() as session:
+            return (
+                session.query(SignalGrade)
+                .filter(SignalGrade.trade_count >= min_trades)
+                .all()
+            )
+
+    # --- Analytics (D-BE1) ---
+
+    def get_strategy_breakdown(self, session_id: Optional[int] = None) -> dict[str, dict]:
+        """Get performance breakdown by strategy from closed trades."""
+        result: dict[str, dict] = {}
+        with self.get_session() as session:
+            query = session.query(ClosedTrade)
+            if session_id is not None:
+                query = query.filter(ClosedTrade.session_id == session_id)
+            trades = query.all()
+            for t in trades:
+                strat = t.strategy or "unknown"
+                if strat not in result:
+                    result[strat] = {"total": 0, "wins": 0, "losses": 0, "total_pnl": 0.0}
+                result[strat]["total"] += 1
+                if t.pnl_sol and t.pnl_sol > 0:
+                    result[strat]["wins"] += 1
+                else:
+                    result[strat]["losses"] += 1
+                result[strat]["total_pnl"] += t.pnl_sol or 0.0
+            for strat in result:
+                s = result[strat]
+                s["win_rate"] = s["wins"] / s["total"] if s["total"] > 0 else 0.0
+                s["avg_pnl"] = s["total_pnl"] / s["total"] if s["total"] > 0 else 0.0
+        return result
+
+    def get_hourly_performance(self, session_id: Optional[int] = None) -> dict[int, dict]:
+        """Get performance grouped by hour of day from closed trades."""
+        result: dict[int, dict] = {}
+        with self.get_session() as session:
+            query = session.query(ClosedTrade)
+            if session_id is not None:
+                query = query.filter(ClosedTrade.session_id == session_id)
+            trades = query.all()
+            for t in trades:
+                if t.exit_time is None:
+                    continue
+                hour = t.exit_time.hour
+                if hour not in result:
+                    result[hour] = {"total": 0, "wins": 0, "win_rate": 0.0, "pnl": 0.0}
+                result[hour]["total"] += 1
+                if t.pnl_sol and t.pnl_sol > 0:
+                    result[hour]["wins"] += 1
+                result[hour]["pnl"] += t.pnl_sol or 0.0
+            for hour in result:
+                h = result[hour]
+                h["win_rate"] = h["wins"] / h["total"] if h["total"] > 0 else 0.0
+        return result
+
+    def get_cumulative_pnl(self, session_id: Optional[int] = None) -> list[dict]:
+        """Get cumulative realized P&L across closed trades ordered by exit time."""
+        with self.get_session() as session:
+            query = session.query(ClosedTrade)
+            if session_id is not None:
+                query = query.filter(ClosedTrade.session_id == session_id)
+            trades = query.order_by(ClosedTrade.exit_time.asc()).all()
+            cumulative = 0.0
+            result = []
+            for t in trades:
+                cumulative += t.pnl_sol or 0.0
+                result.append({
+                    "exit_time": t.exit_time.isoformat() if t.exit_time else None,
+                    "pnl_sol": t.pnl_sol or 0.0,
+                    "cumulative_pnl": round(cumulative, 6),
+                    "strategy": t.strategy,
+                    "token_symbol": t.token_symbol,
+                })
+            return result
+
+    def get_drawdown_stats(self, equity_hours: int = 48, session_id: Optional[int] = None) -> dict:
+        """Compute max drawdown and Sharpe ratio from equity snapshots."""
+        import math
+        since = datetime.now(timezone.utc) - timedelta(hours=equity_hours)
+        with self.get_session() as session:
+            query = session.query(EquitySnapshot).filter(EquitySnapshot.timestamp >= since)
+            if session_id is not None:
+                query = query.filter(EquitySnapshot.session_id == session_id)
+            snapshots = query.order_by(EquitySnapshot.timestamp.asc()).all()
+
+        if len(snapshots) < 2:
+            return {"max_drawdown_pct": 0.0, "current_drawdown_pct": 0.0, "sharpe_ratio": 0.0}
+
+        values = [s.portfolio_value for s in snapshots]
+
+        # Max drawdown
+        peak = values[0]
+        max_dd = 0.0
+        for v in values:
+            if v > peak:
+                peak = v
+            dd = (peak - v) / peak * 100 if peak > 0 else 0.0
+            if dd > max_dd:
+                max_dd = dd
+
+        # Current drawdown
+        current_peak = max(values)
+        current_dd = (current_peak - values[-1]) / current_peak * 100 if current_peak > 0 else 0.0
+
+        # Sharpe ratio (hourly returns, annualized)
+        returns = []
+        for i in range(1, len(values)):
+            if values[i - 1] > 0:
+                returns.append((values[i] - values[i - 1]) / values[i - 1])
+
+        if len(returns) >= 2:
+            mean_ret = sum(returns) / len(returns)
+            variance = sum((r - mean_ret) ** 2 for r in returns) / (len(returns) - 1)
+            std_ret = math.sqrt(variance) if variance > 0 else 0.0
+            # Annualize: snapshots are ~30s apart, ~2880 per day
+            periods_per_year = 2880 * 365
+            sharpe = (mean_ret / std_ret * math.sqrt(periods_per_year)) if std_ret > 0 else 0.0
+        else:
+            sharpe = 0.0
+
+        return {
+            "max_drawdown_pct": round(max_dd, 2),
+            "current_drawdown_pct": round(current_dd, 2),
+            "sharpe_ratio": round(sharpe, 2),
+        }
+
+    def get_closed_trades_filtered(
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        strategy: Optional[str] = None,
+        result_filter: Optional[str] = None,
+        session_id: Optional[int] = None,
+    ) -> list[ClosedTrade]:
+        """Get paginated closed trade history with optional filters."""
+        with self.get_session() as session:
+            query = session.query(ClosedTrade)
+            if session_id is not None:
+                query = query.filter(ClosedTrade.session_id == session_id)
+            if strategy:
+                query = query.filter(ClosedTrade.strategy == strategy)
+            if result_filter == "win":
+                query = query.filter(ClosedTrade.pnl_sol > 0)
+            elif result_filter == "loss":
+                query = query.filter(ClosedTrade.pnl_sol <= 0)
+            return (
+                query.order_by(ClosedTrade.exit_time.desc())
+                .offset(offset)
+                .limit(limit)
+                .all()
+            )
+
+    def get_closed_trades_count_filtered(
+        self,
+        strategy: Optional[str] = None,
+        result_filter: Optional[str] = None,
+        session_id: Optional[int] = None,
+    ) -> int:
+        """Get count of closed trades with optional filters."""
+        with self.get_session() as session:
+            query = session.query(ClosedTrade)
+            if session_id is not None:
+                query = query.filter(ClosedTrade.session_id == session_id)
+            if strategy:
+                query = query.filter(ClosedTrade.strategy == strategy)
+            if result_filter == "win":
+                query = query.filter(ClosedTrade.pnl_sol > 0)
+            elif result_filter == "loss":
+                query = query.filter(ClosedTrade.pnl_sol <= 0)
+            return query.count()
 
 
 # Global database instance
@@ -920,6 +1255,27 @@ def _migrate_database(engine) -> None:
 
             if "signal_reasons" not in columns:
                 conn.execute(text("ALTER TABLE positions ADD COLUMN signal_reasons TEXT"))
+                conn.commit()
+
+    # Check closed_trades table for new columns
+    if "closed_trades" in inspector.get_table_names():
+        columns = [col["name"] for col in inspector.get_columns("closed_trades")]
+
+        with engine.connect() as conn:
+            if "price_history" not in columns:
+                conn.execute(text("ALTER TABLE closed_trades ADD COLUMN price_history TEXT"))
+                conn.commit()
+            if "session_id" not in columns:
+                conn.execute(text("ALTER TABLE closed_trades ADD COLUMN session_id INTEGER"))
+                conn.commit()
+
+    # Check equity_snapshots table for new columns
+    if "equity_snapshots" in inspector.get_table_names():
+        columns = [col["name"] for col in inspector.get_columns("equity_snapshots")]
+
+        with engine.connect() as conn:
+            if "session_id" not in columns:
+                conn.execute(text("ALTER TABLE equity_snapshots ADD COLUMN session_id INTEGER"))
                 conn.commit()
 
 

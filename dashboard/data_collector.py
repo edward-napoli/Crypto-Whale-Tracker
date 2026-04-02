@@ -22,6 +22,7 @@ class DashboardDataCollector:
     def __init__(self, bot: Any, config: "DashboardConfig"):
         self.bot = bot
         self.config = config
+        self._session_id: int | None = getattr(bot, '_session_id', None)
         self._recent_events: deque[dict] = deque(maxlen=config.max_event_buffer)
         self._new_token_feed: deque[dict] = deque(maxlen=config.max_new_token_feed)
         self._equity_history: deque[dict] = deque(maxlen=1000)
@@ -36,7 +37,7 @@ class DashboardDataCollector:
     def _load_persistent_equity(self):
         """Load equity history from database to seed the in-memory deque."""
         try:
-            snapshots = self.bot.db.get_equity_history(hours=24)
+            snapshots = self.bot.db.get_equity_history(hours=24, session_id=self._session_id)
             for snap in snapshots:
                 ts = snap.timestamp
                 if ts and ts.tzinfo is None:
@@ -62,6 +63,7 @@ class DashboardDataCollector:
                 available_sol=portfolio.available_sol,
                 positions_value=portfolio.positions_value_sol,
                 total_pnl=portfolio.total_pnl_sol,
+                session_id=self._session_id,
             )
         except Exception as e:
             logger.warning(f"Could not save equity snapshot: {e}")
@@ -391,6 +393,51 @@ class DashboardDataCollector:
             "portfolio_value_sol": perf.portfolio_value_sol,
         }
 
+    def get_analytics(self, session_id: int | None = None) -> dict:
+        """Get comprehensive analytics data for the dashboard.
+
+        session_id: if provided, scope to that session. Otherwise uses current session.
+        """
+        db = self.bot.db
+        sid = session_id if session_id is not None else self._session_id
+        strategy_breakdown = db.get_strategy_breakdown(session_id=sid)
+        hourly_performance = db.get_hourly_performance(session_id=sid)
+        cumulative_pnl = db.get_cumulative_pnl(session_id=sid)
+        risk_metrics = db.get_drawdown_stats(equity_hours=48, session_id=sid)
+
+        # Signal grades
+        grades_raw = db.get_signal_grades(min_trades=3)
+        signal_grades = []
+        for g in grades_raw:
+            wr = g.win_count / g.trade_count if g.trade_count > 0 else 0.0
+            signal_grades.append({
+                "reason": g.reason_text,
+                "trades": g.trade_count,
+                "wins": g.win_count,
+                "win_rate": round(wr, 3),
+                "total_pnl": round(g.total_pnl_sol, 6),
+            })
+
+        # Overall win rate
+        total_trades = sum(s["total"] for s in strategy_breakdown.values())
+        total_wins = sum(s["wins"] for s in strategy_breakdown.values())
+        overall_win_rate = total_wins / total_trades if total_trades > 0 else 0.0
+
+        risk_metrics["overall_win_rate"] = round(overall_win_rate, 3)
+        risk_metrics["total_trades"] = total_trades
+
+        # Sizing multiplier (from trader)
+        sizing_mult = getattr(self.bot.trader, 'get_sizing_multiplier', lambda: 1.0)()
+
+        return {
+            "strategy_breakdown": strategy_breakdown,
+            "hourly_performance": {str(k): v for k, v in hourly_performance.items()},
+            "cumulative_pnl": cumulative_pnl,
+            "risk_metrics": risk_metrics,
+            "signal_grades": signal_grades,
+            "sizing_multiplier": sizing_mult,
+        }
+
     async def get_full_snapshot(self) -> dict:
         """Build complete dashboard state snapshot (called on page load)."""
         portfolio = await self.bot.trader.get_portfolio()
@@ -405,6 +452,7 @@ class DashboardDataCollector:
         perf_history = await asyncio.to_thread(
             self.bot.db.get_performance, mode="paper", days=30
         )
+        analytics = await asyncio.to_thread(self.get_analytics)
 
         # Record equity point
         self._equity_history.append({
@@ -422,6 +470,8 @@ class DashboardDataCollector:
             "event_stats": event_stats,
             "performance_history": [self._serialize_perf(p) for p in perf_history],
             "equity_history": list(self._equity_history),
+            "analytics": analytics,
+            "session_info": self.get_session_info(),
             "bot_state": {
                 "cycle_count": self.bot._cycle_count,
                 "pumpportal_connected": self.bot._pumpportal_connected,
@@ -467,6 +517,7 @@ class DashboardDataCollector:
             "market_stats": market_stats,
             "token_stats": token_stats,
             "event_stats": event_stats,
+            "session_info": self.get_session_info(),
             "bot_state": {
                 "cycle_count": self.bot._cycle_count,
                 "pumpportal_connected": self.bot._pumpportal_connected,
@@ -513,20 +564,22 @@ class DashboardDataCollector:
             "exit_reason": ct.exit_reason,
             "entry_time": ct.entry_time.isoformat() if ct.entry_time else None,
             "exit_time": ct.exit_time.isoformat() if ct.exit_time else None,
+            "price_history": json.loads(ct.price_history) if ct.price_history else None,
+            "session_id": ct.session_id,
         }
 
     def get_closed_trades(self, limit: int = 50, offset: int = 0) -> list[dict]:
-        """Get paginated closed trade history."""
-        trades = self.bot.db.get_closed_trades(limit=limit, offset=offset)
+        """Get paginated closed trade history (scoped to current session)."""
+        trades = self.bot.db.get_closed_trades(limit=limit, offset=offset, session_id=self._session_id)
         return [self._serialize_closed_trade(t) for t in trades]
 
     def get_closed_trades_count(self) -> int:
-        """Get total number of closed trades."""
-        return self.bot.db.get_closed_trades_count()
+        """Get total number of closed trades (scoped to current session)."""
+        return self.bot.db.get_closed_trades_count(session_id=self._session_id)
 
     def get_persistent_equity(self, hours: int = 24) -> list[dict]:
-        """Get equity history from database."""
-        snapshots = self.bot.db.get_equity_history(hours=hours)
+        """Get equity history from database (scoped to current session)."""
+        snapshots = self.bot.db.get_equity_history(hours=hours, session_id=self._session_id)
         result = []
         for snap in snapshots:
             ts = snap.timestamp
@@ -540,3 +593,65 @@ class DashboardDataCollector:
                 "total_pnl": snap.total_pnl,
             })
         return result
+
+    def get_session_info(self) -> dict:
+        """Get current trading session metadata."""
+        if not self._session_id:
+            return {"session_id": None}
+        sessions = self.bot.db.get_all_sessions()
+        for s in sessions:
+            if s.id == self._session_id:
+                return {
+                    "session_id": s.id,
+                    "started_at": s.started_at.isoformat() if s.started_at else None,
+                    "initial_balance": s.initial_balance,
+                }
+        return {"session_id": self._session_id}
+
+    def get_price_update(self) -> dict:
+        """Get lightweight price-only update for high-frequency pushes (no DB queries)."""
+        positions = self.bot.trader.db.get_all_positions()
+        realtime = getattr(self.bot.trader, '_realtime_prices', {})
+        pos_prices = []
+        total_positions_value = 0.0
+        for pos in positions:
+            addr = pos.token_address
+            if addr and addr in realtime:
+                price, ts = realtime[addr]
+                current_value = pos.amount_tokens * price
+                unrealized_pnl = current_value - pos.entry_amount_sol
+                pnl_pct = (unrealized_pnl / pos.entry_amount_sol * 100) if pos.entry_amount_sol > 0 else 0
+                total_positions_value += current_value
+                # Include recent ticks for live candlestick
+                tick_store = getattr(self.bot.trader, '_position_price_ticks', {})
+                recent_ticks = tick_store.get(addr, [])[-60:]  # Last 60 ticks (~1 min)
+                pos_prices.append({
+                    "token_symbol": pos.token_symbol,
+                    "current_price": price,
+                    "current_value_sol": current_value,
+                    "unrealized_pnl_sol": unrealized_pnl,
+                    "unrealized_pnl_percent": pnl_pct,
+                    "price_age_ms": int((time.time() - ts) * 1000),
+                    "recent_ticks": recent_ticks,
+                })
+            else:
+                # No realtime price — include null entry to keep array indices aligned
+                # with the positions table in the UI
+                pos_prices.append({
+                    "token_symbol": pos.token_symbol,
+                    "current_price": None,
+                    "current_value_sol": None,
+                    "unrealized_pnl_sol": None,
+                    "unrealized_pnl_percent": None,
+                    "price_age_ms": None,
+                    "recent_ticks": [],
+                })
+        available = self.bot.trader._balance
+        total_value = available + total_positions_value
+        total_pnl = total_value - self.bot.trader._initial_balance
+        return {
+            "positions": pos_prices,
+            "total_value_sol": total_value,
+            "total_pnl_sol": total_pnl,
+            "total_pnl_percent": (total_pnl / self.bot.trader._initial_balance * 100) if self.bot.trader._initial_balance > 0 else 0,
+        }

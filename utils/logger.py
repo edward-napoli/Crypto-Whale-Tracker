@@ -9,7 +9,12 @@ from typing import Optional
 from rich.console import Console
 from rich.logging import RichHandler
 
-# Global console for rich output (force UTF-8 to avoid Windows cp1252 encoding errors)
+# Force stdout to UTF-8 on Windows to avoid cp1252 encoding errors with Rich unicode chars
+if sys.platform == "win32" and hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
+# Global console for rich output
 console = Console(force_terminal=True, legacy_windows=False)
 
 # Store loggers to avoid recreation

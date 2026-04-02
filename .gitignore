@@ -27,6 +27,8 @@ wheels/
 *.egg
 
 # Data
+*.db
+*.sqlite
 data/*.db
 data/*.sqlite
 !data/.gitkeep

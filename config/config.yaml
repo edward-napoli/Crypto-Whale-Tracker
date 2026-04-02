@@ -135,8 +135,13 @@ trading:
     emergency_exit_on_lp_removal: true
     # Entry delay: wait N seconds after a BUY signal before executing
     # Filters out quick rug pulls — if token tanks during delay, signal is dropped
-    # Reduced to 5s: catches obvious dev rugs without missing fast-moving PumpFun entries
-    entry_delay_seconds: 5
+    # 60s: simulation showed +0.22 SOL improvement over 30s baseline on 107-trade dataset
+    entry_delay_seconds: 60
+    # Per-strategy delays (override entry_delay_seconds)
+    # Whale: 5s — PumpFun whale buys are one-shot, must act fast
+    # Momentum: 20s — short enough to catch the move, long enough to filter instant rugs
+    whale_entry_delay_seconds: 5
+    momentum_entry_delay_seconds: 20
     # Auto-buy when PumpFun token graduates to Raydium (bonding curve completes)
     graduation_sniping_enabled: true
     # WebSocket URL (use paid RPC for reliable streaming)
@@ -146,6 +151,10 @@ trading:
     pumpportal_enabled: true
     # Keep Solana WS for Raydium-only monitoring (secondary, disable to reduce connections)
     solana_ws_enabled: true
+    # Time-of-day throttling: raise momentum score threshold during bad hours
+    tod_throttling_enabled: true
+    tod_quiet_hours: [4, 5, 6, 7, 8]
+    tod_quiet_momentum_threshold: 65
 
   # Risk management
   risk:

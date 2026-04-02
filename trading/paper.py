@@ -1,5 +1,6 @@
 """Paper trading simulator."""
 
+import time as _time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 import uuid
@@ -25,6 +26,7 @@ class PaperTrader(BaseTrader):
         self,
         initial_balance: float = 1.0,
         pumpfun_client: Optional[PumpFunClient] = None,
+        session_id: Optional[int] = None,
     ):
         """
         Initialize the paper trader.
@@ -32,11 +34,13 @@ class PaperTrader(BaseTrader):
         Args:
             initial_balance: Starting balance in SOL
             pumpfun_client: PumpFun client for price data
+            session_id: Trading session ID for tagging trades
         """
         self.db = get_database()
         self.pumpfun = pumpfun_client or PumpFunClient()
         self._balance = initial_balance
         self._initial_balance = initial_balance
+        self._session_id = session_id
 
         settings = get_settings()
         self.max_position_size = settings.trading.risk.max_position_size_sol
@@ -55,6 +59,25 @@ class PaperTrader(BaseTrader):
         self._price_failures: dict[str, int] = {}
         self._max_price_failures = 3  # Force exit after this many consecutive failures
 
+        # Real-time prices from PumpPortal trade events (faster than HTTP API)
+        # {token_address: (price_sol, epoch_timestamp)}
+        self._realtime_prices: dict[str, tuple[float, float]] = {}
+
+        # Price tick history for held positions (for candlestick charts)
+        # {token_address: [(epoch_timestamp, price_sol), ...]}
+        self._position_price_ticks: dict[str, list[tuple[float, float]]] = {}
+
+        # Adaptive sizing: track recent trade outcomes for streak detection
+        from collections import deque
+        self._recent_outcomes: deque[bool] = deque(maxlen=20)  # True=win, False=loss
+
+        # Guard against async double-close race condition:
+        # check_exits() and _check_realtime_exit() can both fire for the same position
+        # simultaneously. The first awaits get_token_price() (HTTP), yielding the event
+        # loop; the second then finds the position still open and calls close_position()
+        # again, double-crediting self._balance.
+        self._positions_being_closed: set[str] = set()
+
     @property
     def mode(self) -> str:
         return "paper"
@@ -64,8 +87,28 @@ class PaperTrader(BaseTrader):
         return self._balance
 
     async def get_token_price(self, token_address: str) -> Optional[float]:
-        """Get current token price from PumpFun."""
+        """Get current token price, preferring real-time PumpPortal data."""
+        if token_address in self._realtime_prices:
+            price, ts = self._realtime_prices[token_address]
+            if _time.time() - ts < 10:  # Valid for 10 seconds
+                return price
         return await self.pumpfun.get_token_price(token_address)
+
+    def update_realtime_price(self, token_address: str, price: float) -> None:
+        """Update real-time price from PumpPortal trade event."""
+        now = _time.time()
+        self._realtime_prices[token_address] = (price, now)
+
+        # If we hold a position for this token, record a tick for candlestick data
+        if token_address in self._position_price_ticks:
+            ticks = self._position_price_ticks[token_address]
+            # Deduplicate: max 1 tick per second
+            if not ticks or (now - ticks[-1][0]) >= 1.0:
+                ticks.append((now, price))
+
+    def pop_price_ticks(self, token_address: str) -> list[tuple[float, float]]:
+        """Extract and remove price tick history for a token (called on sell)."""
+        return self._position_price_ticks.pop(token_address, [])
 
     def check_sell_cooldown(self, token_symbol: str) -> tuple[bool, str]:
         """
@@ -110,6 +153,36 @@ class PaperTrader(BaseTrader):
             return 0
 
         return amount
+
+    def get_sizing_multiplier(self) -> float:
+        """Get position sizing multiplier based on recent win/loss streak.
+
+        Returns 1.0 for normal sizing, <1.0 to reduce size during losing streaks.
+        """
+        if len(self._recent_outcomes) < 3:
+            return 1.0
+
+        # Check consecutive losses from most recent
+        consecutive_losses = 0
+        for outcome in reversed(self._recent_outcomes):
+            if not outcome:
+                consecutive_losses += 1
+            else:
+                break
+
+        if consecutive_losses >= 4:
+            return 0.3
+        if consecutive_losses >= 3:
+            return 0.5
+
+        # Check recent 10 trades overall win rate
+        recent = list(self._recent_outcomes)[-10:]
+        if len(recent) >= 5:
+            wr = sum(1 for o in recent if o) / len(recent)
+            if wr < 0.30:
+                return 0.5
+
+        return 1.0
 
     def reset_cycle_counter(self) -> None:
         """Reset the buys-per-cycle counter."""
@@ -241,6 +314,10 @@ class PaperTrader(BaseTrader):
             signal_reasons=signal_reasons,
         )
 
+        # Seed price tick history with entry price (for candlestick chart)
+        if token_address:
+            self._position_price_ticks[token_address] = [(_time.time(), effective_price)]
+
         # Track buys this cycle
         self._buys_this_cycle += 1
 
@@ -339,6 +416,9 @@ class PaperTrader(BaseTrader):
         pnl = exit_value - entry_value
         is_win = pnl > 0
 
+        # Track outcome for adaptive sizing
+        self._recent_outcomes.append(is_win)
+
         # Record trade
         tx_sig = f"paper_{uuid.uuid4().hex[:16]}"
         self.db.add_trade(
@@ -379,6 +459,12 @@ class PaperTrader(BaseTrader):
             except (json.JSONDecodeError, TypeError):
                 sig_reasons = None
 
+        # Extract price tick history for candlestick chart
+        tick_addr = token_address or position.token_address
+        price_ticks = self.pop_price_ticks(tick_addr) if tick_addr else []
+        if effective_price and tick_addr:
+            price_ticks.append((_time.time(), effective_price))
+
         self.db.add_closed_trade(
             token_symbol=token_symbol,
             token_address=token_address or position.token_address,
@@ -394,7 +480,16 @@ class PaperTrader(BaseTrader):
             signal_reasons=sig_reasons,
             exit_reason=exit_reason,
             entry_time=opened_at,
+            price_history=price_ticks if price_ticks else None,
+            session_id=self._session_id,
         )
+
+        # Signal grading: record which reasons led to wins/losses
+        if sig_reasons and isinstance(sig_reasons, list):
+            try:
+                self.db.update_signal_grades(sig_reasons, is_win, pnl)
+            except Exception as e:
+                logger.debug(f"Signal grading update failed: {e}")
 
         # Close or update position
         if amount_tokens >= position.amount_tokens * 0.99:  # Close if selling ~100%
@@ -446,11 +541,19 @@ class PaperTrader(BaseTrader):
         unrealized_pnl_pct = None
 
         if position.token_address:
-            current_price = await self.get_token_price(position.token_address)
-            if current_price:
-                current_value = position.amount_tokens * current_price
-                unrealized_pnl = current_value - position.entry_amount_sol
-                unrealized_pnl_pct = (unrealized_pnl / position.entry_amount_sol) * 100
+            # For display/valuation only use realtime WebSocket prices.
+            # Falling back to DexScreener/Jupiter/PumpFun APIs causes a unit mismatch:
+            # PumpPortal sends price as SOL/raw-token-unit, APIs return SOL/whole-token,
+            # which inflates position values by ~10^6 and corrupts the equity curve.
+            rt = self._realtime_prices.get(position.token_address)
+            if rt is not None:
+                current_price, rt_ts = rt
+                if _time.time() - rt_ts < 30:  # Accept up to 30s old for display
+                    current_value = position.amount_tokens * current_price
+                    unrealized_pnl = current_value - position.entry_amount_sol
+                    unrealized_pnl_pct = (unrealized_pnl / position.entry_amount_sol) * 100
+                else:
+                    current_price = None  # Stale — show cost basis in UI
 
         return PositionInfo(
             token_symbol=position.token_symbol,
@@ -508,24 +611,39 @@ class PaperTrader(BaseTrader):
         reason: str = "manual",
     ) -> TradeResult:
         """Close an entire position."""
-        position = self.db.get_position(token_symbol)
-        if not position:
+        # Prevent double-close from async race condition (check_exits + _check_realtime_exit
+        # can both see the position as open and call this concurrently, causing self._balance
+        # to be credited twice).
+        if token_symbol in self._positions_being_closed:
             return TradeResult(
                 success=False,
                 token_symbol=token_symbol,
                 trade_type="SELL",
                 amount_sol=0,
-                error=f"No position in {token_symbol}",
+                error="Close already in progress",
             )
+        self._positions_being_closed.add(token_symbol)
+        try:
+            position = self.db.get_position(token_symbol)
+            if not position:
+                return TradeResult(
+                    success=False,
+                    token_symbol=token_symbol,
+                    trade_type="SELL",
+                    amount_sol=0,
+                    error=f"No position in {token_symbol}",
+                )
 
-        logger.info(f"[PAPER] Closing position in {token_symbol}: {reason}")
+            logger.info(f"[PAPER] Closing position in {token_symbol}: {reason}")
 
-        return await self.sell(
-            token_symbol=token_symbol,
-            token_address=position.token_address,
-            percent=100.0,
-            exit_reason=reason,
-        )
+            return await self.sell(
+                token_symbol=token_symbol,
+                token_address=position.token_address,
+                percent=100.0,
+                exit_reason=reason,
+            )
+        finally:
+            self._positions_being_closed.discard(token_symbol)
 
     async def check_positions_for_exit(self) -> list[TradeResult]:
         """
@@ -570,56 +688,122 @@ class PaperTrader(BaseTrader):
             # Update highest price for trailing stop
             self.db.update_position_highest_price(position.token_symbol, current_price)
 
-            # Check take profit
-            if position.take_profit_price and current_price >= position.take_profit_price:
-                should_exit = True
-                pnl_pct = ((current_price - position.entry_price) / position.entry_price) * 100
-                reason = f"Take profit hit: +{pnl_pct:.1f}%"
+            # Breakeven lock: once position is up +5%, move SL to entry price (one-time ratchet)
+            if (position.entry_price > 0 and
+                    current_price >= position.entry_price * 1.05 and
+                    position.stop_loss_price is not None and
+                    position.stop_loss_price < position.entry_price):
+                self.db.update_position_stop_loss(position.token_symbol, position.entry_price)
+                position.stop_loss_price = position.entry_price
+                pnl_at_lock = (current_price / position.entry_price - 1) * 100
+                logger.info(
+                    f"[PAPER] Breakeven lock: {position.token_symbol} SL moved to entry "
+                    f"{position.entry_price:.6e} (position up +{pnl_at_lock:.1f}%)"
+                )
 
-            # Check trailing stop (if we've made profit and price drops from peak)
-            elif position.trailing_stop_percent and position.highest_price:
-                trailing_stop_price = position.highest_price * (1 - position.trailing_stop_percent / 100)
-                # Only apply trailing stop if:
-                # 1. We've made profit at peak (highest > entry)
-                # 2. The trailing stop price is ABOVE entry (we'd lock in a gain, not a loss)
-                # 3. Current price dropped to or below trailing stop price
-                if (position.highest_price > position.entry_price and
-                    trailing_stop_price > position.entry_price and
-                    current_price <= trailing_stop_price):
+            # Volatility-adjusted TP/SL: widen for high-vol tokens, tighten for low-vol
+            effective_tp = position.take_profit_price
+            effective_sl = position.stop_loss_price
+            ticks = self._position_price_ticks.get(position.token_address, [])
+            if len(ticks) >= 10 and position.entry_price > 0:
+                import statistics
+                pct_changes = []
+                for i in range(1, len(ticks)):
+                    if ticks[i - 1][1] > 0:
+                        pct_changes.append((ticks[i][1] - ticks[i - 1][1]) / ticks[i - 1][1])
+                if len(pct_changes) >= 5:
+                    vol = statistics.stdev(pct_changes)
+                    vol_multiplier = min(2.0, max(0.5, vol * 100 / 5.0))  # 5% baseline
+                    if position.take_profit_price and position.entry_price > 0:
+                        orig_tp_pct = (position.take_profit_price - position.entry_price) / position.entry_price
+                        adj_tp_pct = max(0.10, min(0.40, orig_tp_pct * vol_multiplier))
+                        effective_tp = position.entry_price * (1 + adj_tp_pct)
+                    if position.stop_loss_price and position.entry_price > 0:
+                        orig_sl_pct = (position.entry_price - position.stop_loss_price) / position.entry_price
+                        adj_sl_pct = max(0.05, min(0.20, orig_sl_pct * vol_multiplier))
+                        effective_sl = position.entry_price * (1 - adj_sl_pct)
+
+            # Hard stop: -12% from entry (takes priority — cuts losses before they compound)
+            # Simulation on 107 trades showed this is the single biggest improvement: +0.57 SOL
+            if position.entry_price > 0:
+                _loss_pct = (position.entry_price - current_price) / position.entry_price * 100
+                if _loss_pct >= 12.0:
+                    should_exit = True
+                    pnl_pct = (current_price - position.entry_price) / position.entry_price * 100
+                    reason = f"Hard stop: {pnl_pct:.1f}% from entry"
+
+            # Time-based loss cut: exit if held >2.5min and still down >5% (prevents bag-holding)
+            # Simulation showed 3-10min hold bucket is worst: 17% WR, -0.251 SOL
+            if not should_exit and position.entry_price > 0:
+                _opened_at = position.opened_at
+                if _opened_at and _opened_at.tzinfo is None:
+                    _opened_at = _opened_at.replace(tzinfo=timezone.utc)
+                if _opened_at:
+                    _hold_min = (datetime.now(timezone.utc) - _opened_at).total_seconds() / 60
+                    _loss_pct = (position.entry_price - current_price) / position.entry_price * 100
+                    if _hold_min >= 2.5 and _loss_pct >= 5.0:
+                        should_exit = True
+                        pnl_pct = (current_price - position.entry_price) / position.entry_price * 100
+                        reason = f"Time-based loss cut: {_hold_min:.1f}min held, {pnl_pct:.1f}%"
+
+            if not should_exit:
+                # Check take profit
+                if effective_tp and current_price >= effective_tp:
                     should_exit = True
                     pnl_pct = ((current_price - position.entry_price) / position.entry_price) * 100
-                    peak_drop = ((position.highest_price - current_price) / position.highest_price) * 100
-                    reason = f"Trailing stop hit: {pnl_pct:+.1f}% (dropped {peak_drop:.1f}% from peak)"
+                    reason = f"Take profit hit: +{pnl_pct:.1f}%"
 
-            # Check dynamic stop loss (tightens over time)
-            elif position.stop_loss_price:
-                # Calculate time-based tightening
-                opened_at = position.opened_at
-                if opened_at.tzinfo is None:
-                    opened_at = opened_at.replace(tzinfo=timezone.utc)
-                hours_held = (datetime.now(timezone.utc) - opened_at).total_seconds() / 3600
+                # Progressive trailing stop: tight near entry, looser for big runners
+                # Activates once peak is ≥5% above entry. Breakeven lock (in place) floors
+                # the SL at entry once +5%, so we never trail into a worse-than-breakeven exit.
+                elif position.highest_price and position.highest_price > position.entry_price:
+                    peak_gain_pct = (position.highest_price - position.entry_price) / position.entry_price * 100
+                    if peak_gain_pct >= 30:
+                        trail_pct = 12.0   # Big runners: give 12% room
+                    elif peak_gain_pct >= 15:
+                        trail_pct = 7.0    # Medium runners: give 7% room
+                    elif peak_gain_pct >= 5:
+                        trail_pct = 4.0    # Small gains: exit tight at 4% from peak
+                    else:
+                        trail_pct = None   # <5% peak gain: use SL/TP only
 
-                # Tighten stop loss by 1% per hour, max 5%
-                tightening = min(hours_held * 1.0, 5.0) / 100
-                dynamic_sl_price = position.entry_price * (1 - (position.stop_loss_price / position.entry_price - 1) + tightening)
+                    if trail_pct is not None:
+                        trailing_stop_price = position.highest_price * (1 - trail_pct / 100)
+                        if current_price <= trailing_stop_price:
+                            should_exit = True
+                            pnl_pct = ((current_price - position.entry_price) / position.entry_price) * 100
+                            peak_drop = ((position.highest_price - current_price) / position.highest_price) * 100
+                            reason = f"Trailing stop hit: {pnl_pct:+.1f}% (dropped {peak_drop:.1f}% from peak)"
 
-                # Use the tighter of the two
-                effective_sl = max(position.stop_loss_price, dynamic_sl_price)
+                # Check dynamic stop loss (tightens over time + volatility-adjusted)
+                elif effective_sl:
+                    # Calculate time-based tightening
+                    opened_at = position.opened_at
+                    if opened_at.tzinfo is None:
+                        opened_at = opened_at.replace(tzinfo=timezone.utc)
+                    hours_held = (datetime.now(timezone.utc) - opened_at).total_seconds() / 3600
 
-                if current_price <= effective_sl:
-                    should_exit = True
-                    pnl_pct = ((current_price - position.entry_price) / position.entry_price) * 100
-                    reason = f"Stop loss hit: {pnl_pct:.1f}% (dynamic SL after {hours_held:.1f}h)"
+                    # Tighten stop loss by 1% per hour, max 5%
+                    tightening = min(hours_held * 1.0, 5.0) / 100
+                    dynamic_sl_price = position.entry_price * (1 - (position.entry_price - effective_sl) / position.entry_price + tightening) if position.entry_price > 0 else effective_sl
 
-            # Check max hold time
-            elif position.max_hold_until:
-                # Handle timezone-naive datetimes from database
-                max_hold = position.max_hold_until
-                if max_hold.tzinfo is None:
-                    max_hold = max_hold.replace(tzinfo=timezone.utc)
-                if datetime.now(timezone.utc) >= max_hold:
-                    should_exit = True
-                    reason = "Max hold time exceeded"
+                    # Use the tighter of the two
+                    final_sl = max(effective_sl, dynamic_sl_price)
+
+                    if current_price <= final_sl:
+                        should_exit = True
+                        pnl_pct = ((current_price - position.entry_price) / position.entry_price) * 100
+                        reason = f"Stop loss hit: {pnl_pct:.1f}% (dynamic SL after {hours_held:.1f}h)"
+
+                # Check max hold time
+                elif position.max_hold_until:
+                    # Handle timezone-naive datetimes from database
+                    max_hold = position.max_hold_until
+                    if max_hold.tzinfo is None:
+                        max_hold = max_hold.replace(tzinfo=timezone.utc)
+                    if datetime.now(timezone.utc) >= max_hold:
+                        should_exit = True
+                        reason = "Max hold time exceeded"
 
             if should_exit:
                 result = await self.close_position(position.token_symbol, reason)
@@ -627,15 +811,18 @@ class PaperTrader(BaseTrader):
 
         return results
 
-    def reset(self, initial_balance: Optional[float] = None) -> None:
+    def reset(self, initial_balance: Optional[float] = None, session_id: Optional[int] = None) -> None:
         """
         Reset paper trading state.
 
         Args:
             initial_balance: New starting balance (or use current initial)
+            session_id: New session ID to tag future trades
         """
         if initial_balance is not None:
             self._initial_balance = initial_balance
+        if session_id is not None:
+            self._session_id = session_id
 
         self._balance = self._initial_balance
 
@@ -643,4 +830,12 @@ class PaperTrader(BaseTrader):
         for position in self.db.get_all_positions():
             self.db.close_position(position.token_symbol)
 
-        logger.info(f"[PAPER] Reset with balance: {self._balance} SOL")
+        # Clear in-memory state
+        self._recent_outcomes.clear()
+        self._price_failures.clear()
+        self._realtime_prices.clear()
+        self._position_price_ticks.clear()
+        self._positions_being_closed.clear()
+        self._buys_this_cycle = 0
+
+        logger.info(f"[PAPER] Reset with balance: {self._balance} SOL, session_id: {self._session_id}")

@@ -18,6 +18,7 @@ import asyncio
 import signal
 import sys
 import time
+from collections import deque
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -155,21 +156,42 @@ class WhaleTrackerBot:
         self.sentiment_analyzer = SentimentAnalyzer()
         self.trend_detector = TrendDetector()
 
+        # Create a new trading session
+        self._trading_session = self.db.create_session(initial_balance=1.0)
+        self._session_id = self._trading_session.id
+        self.logger.info(f"Created trading session #{self._session_id}")
+
         # Initialize trader
         if mode == "paper":
             self.trader = PaperTrader(
                 initial_balance=1.0,  # Start with 1 SOL
                 pumpfun_client=self.pumpfun,
+                session_id=self._session_id,
             )
         else:
             # Live trading not fully implemented
             self.logger.warning("Live trading not fully implemented, using paper mode")
-            self.trader = PaperTrader(initial_balance=1.0, pumpfun_client=self.pumpfun)
+            self.trader = PaperTrader(initial_balance=1.0, pumpfun_client=self.pumpfun, session_id=self._session_id)
+
+        # Reset: close any leftover positions from prior sessions
+        self.trader.reset(initial_balance=1.0, session_id=self._session_id)
 
         # Track state
         self._last_collection = None
         self._cycle_count = 0
         self._ws_connected = False
+
+        # Adaptive time-of-day: cached hourly win rates from DB
+        self._hourly_stats: dict[int, dict] = {}
+        self._hourly_stats_last_refresh: int = 0
+
+        # Correlated exposure limit: recent entry timestamps
+        self._recent_entry_times: deque = deque(maxlen=10)
+
+        # Circuit breaker: pause momentum scanning after repeated emergency exits
+        # Tracks timestamps of recent emergency exits (rug/dev sell/LP removal)
+        self._recent_emergency_exits: deque = deque(maxlen=5)
+        self._momentum_paused_until: float = 0.0
 
     async def start_onchain_monitoring(self) -> bool:
         """
@@ -303,6 +325,7 @@ class WhaleTrackerBot:
                     token_symbol=event.token_symbol or "",
                     is_buy=event.is_buy,
                     sol_amount=event.sol_amount,
+                    token_amount=event.token_amount or 0.0,
                 )
 
                 # If this is a large buy from a tracked whale, queue a signal
@@ -393,6 +416,83 @@ class WhaleTrackerBot:
             if self.pumpportal_ws and self._pumpportal_connected:
                 await self.pumpportal_ws.add_token_subscription(mint)
 
+    @staticmethod
+    def _get_progressive_trail_pct(peak_gain_pct: float) -> float | None:
+        """Return the trailing stop % based on how much the position has peaked.
+
+        Tight near entry (4% trail), looser for big runners (12% trail).
+        Returns None if peak gain is too small to activate trailing stop.
+        """
+        if peak_gain_pct >= 30:
+            return 12.0   # Let big winners breathe
+        elif peak_gain_pct >= 15:
+            return 7.0
+        elif peak_gain_pct >= 5:
+            return 4.0    # Aggressive capture for small gains
+        return None       # <5% peak — don't trail, use SL/TP
+
+    async def _check_realtime_exit(
+        self, token_address: str, current_price: float, is_buy: bool
+    ) -> None:
+        """Real-time exit check fired directly from WebSocket trade events.
+
+        Latency: <1ms for the hot path (token not held).
+        Only performs a DB read when we actually hold the token (≤3 positions at a time).
+        """
+        # Fast gate: skip immediately if we don't hold this token
+        if token_address not in self.trader._position_price_ticks:
+            return
+
+        position = self.db.get_position_by_address(token_address)
+        if not position or not position.entry_price:
+            return
+
+        # Keep highest_price fresh for accurate trail calculation
+        self.db.update_position_highest_price(position.token_symbol, current_price)
+
+        # Use the freshest highest_price (may have just been updated above)
+        highest = position.highest_price or position.entry_price
+        if current_price > highest:
+            highest = current_price
+
+        exit_reason: str | None = None
+
+        # 0. Hard stop: -12% from entry (same threshold as slow-cycle check)
+        if position.entry_price > 0:
+            _loss_pct = (position.entry_price - current_price) / position.entry_price * 100
+            if _loss_pct >= 12.0:
+                pnl_pct = (current_price - position.entry_price) / position.entry_price * 100
+                exit_reason = f"RT hard stop: {pnl_pct:.1f}% from entry"
+
+        # 1. Progressive trailing stop (mirrors paper.py logic, runs on every tick)
+        if not exit_reason and highest > position.entry_price:
+            peak_gain_pct = (highest - position.entry_price) / position.entry_price * 100
+            trail_pct = self._get_progressive_trail_pct(peak_gain_pct)
+            if trail_pct:
+                trail_price = highest * (1 - trail_pct / 100)
+                if current_price <= trail_price:
+                    pnl_pct = (current_price - position.entry_price) / position.entry_price * 100
+                    exit_reason = (
+                        f"RT trailing stop: {pnl_pct:+.1f}% "
+                        f"(peak +{peak_gain_pct:.1f}%, trail -{trail_pct:.0f}%)"
+                    )
+
+        # 2. Extreme sell pressure on a sell event (tighter than slow-cycle threshold)
+        if not exit_reason and not is_buy:
+            flow = self.market_metrics.get_token_flow(token_address)
+            if flow.total_volume_sol > 0 and flow.buy_ratio < 0.05:
+                exit_reason = (
+                    f"RT sell pressure: {flow.buy_ratio:.0%} buy ratio"
+                )
+
+        if exit_reason:
+            result = await self.trader.close_position(position.token_symbol, reason=exit_reason)
+            if result.success:
+                self.logger.trade(
+                    "SELL (RT)", result.token_symbol, result.amount_sol, result.price or 0
+                )
+                self._recent_emergency_exits.append(time.time())
+
     async def _handle_pumpportal_trade(self, data: dict) -> None:
         """Handle a PumpPortal trade event (buy or sell)."""
         tx_type = data.get("txType", "")
@@ -406,6 +506,14 @@ class WhaleTrackerBot:
             return
 
         is_buy = tx_type == "buy"
+
+        # Derive real-time price and feed to paper trader for instant P&L
+        if sol_amount > 0 and token_amount > 0:
+            trade_price = sol_amount / token_amount
+            self.trader.update_realtime_price(mint, trade_price)
+            # Real-time exit check: triggers immediately on this price event, not next 250ms cycle
+            if mint in self.trader._position_price_ticks:
+                await self._check_realtime_exit(mint, trade_price, is_buy)
 
         # Feed to whale tracker
         await self.whale_tracker.handle_transaction(
@@ -424,6 +532,7 @@ class WhaleTrackerBot:
             token_symbol=data.get("symbol", ""),
             is_buy=is_buy,
             sol_amount=sol_amount,
+            token_amount=token_amount,
         )
 
         # If this is a large buy from a tracked whale, queue a signal
@@ -730,9 +839,9 @@ class WhaleTrackerBot:
             risk_cfg = self.settings.trading.risk
             min_size = risk_cfg.min_position_size_sol
             max_size = risk_cfg.max_position_size_sol
-            # Linear scale: min_size at strength 35, max_size at strength 70+
+            # Linear scale: min_size at strength 35, max_size at strength 85+
             strength_floor = 35.0
-            strength_ceil = 70.0
+            strength_ceil = 85.0
             if signal.strength >= strength_ceil:
                 position_size = max_size
             elif signal.strength <= strength_floor:
@@ -740,6 +849,32 @@ class WhaleTrackerBot:
             else:
                 ratio = (signal.strength - strength_floor) / (strength_ceil - strength_floor)
                 position_size = min_size + ratio * (max_size - min_size)
+
+            # Momentum trades: cap size lower (lower confidence than whale signals)
+            if signal.strategy == "momentum":
+                if signal.strength < 75:
+                    position_size = min_size  # Force minimum (0.05 SOL)
+                else:
+                    position_size = min(position_size, min_size + 0.02)  # Cap at 0.07 SOL
+
+            # Adaptive sizing: reduce on losing streaks
+            sizing_mult = self.trader.get_sizing_multiplier()
+            if sizing_mult < 1.0:
+                position_size = max(min_size, position_size * sizing_mult)
+                self.logger.info(
+                    f"Adaptive sizing: multiplier={sizing_mult:.1f}, "
+                    f"size={position_size:.4f} SOL for {signal.token_symbol}"
+                )
+
+            # Correlated exposure limit: max 2 entries in 5 minutes
+            now_exec = time.time()
+            recent_entries = sum(1 for t in self._recent_entry_times if now_exec - t < 300)
+            if recent_entries >= 2:
+                self.logger.info(
+                    f"Correlated exposure limit: {recent_entries} entries in last 5 min, "
+                    f"skipping {signal.token_symbol}"
+                )
+                continue
 
             # Record signal before buy so we can link it to the position
             db_signal = self.db.add_signal(
@@ -773,6 +908,7 @@ class WhaleTrackerBot:
                     strategy=signal.strategy,
                 )
                 self.db.mark_signal_executed(db_signal.id)
+                self._recent_entry_times.append(time.time())
             else:
                 self.logger.warning(
                     f"Trade failed for {signal.token_symbol}: {result.error}"
@@ -814,18 +950,28 @@ class WhaleTrackerBot:
                             )
                         continue
 
-            # Emergency: instant rug detection (price drops >30% from entry)
+            # Emergency: instant rug detection (price drops >30% from PEAK, not just entry)
             current_price = await self.trader.get_token_price(position.token_address)
             if current_price is not None and position.entry_price > 0:
-                drop_pct = (position.entry_price - current_price) / position.entry_price
-                if drop_pct >= 0.30:
+                # Update highest_price tracking before rug check
+                self.trader.db.update_position_highest_price(position.token_symbol, current_price)
+                position = self.trader.db.get_position(position.token_symbol)
+                if not position or not position.token_address:
+                    continue
+
+                # Use peak price (highest_price) as reference — catches pump-then-dump faster
+                reference_price = max(position.highest_price or position.entry_price, position.entry_price)
+                drop_from_peak = (reference_price - current_price) / reference_price
+                drop_from_entry = (position.entry_price - current_price) / position.entry_price
+
+                if drop_from_peak >= 0.20:
                     self.logger.warning(
                         f"EMERGENCY EXIT: Rug detected on {position.token_symbol} "
-                        f"(price dropped {drop_pct:.0%} from entry)"
+                        f"(price -{drop_from_peak:.0%} from peak, -{drop_from_entry:.0%} from entry)"
                     )
                     result = await self.trader.close_position(
                         position.token_symbol,
-                        reason=f"Emergency: rug detected (price -{drop_pct:.0%})",
+                        reason=f"Emergency: rug detected (price -{drop_from_peak:.0%} from peak)",
                     )
                     if result.success:
                         self.logger.trade(
@@ -834,6 +980,7 @@ class WhaleTrackerBot:
                             result.amount_sol,
                             result.price or 0,
                         )
+                        self._recent_emergency_exits.append(time.time())
                     continue
 
             # Emergency: dev wallet sold
@@ -853,6 +1000,7 @@ class WhaleTrackerBot:
                             result.amount_sol,
                             result.price or 0,
                         )
+                        self._recent_emergency_exits.append(time.time())
                     continue
 
             # Emergency: sell pressure spike (proxy for LP removal detection)
@@ -874,6 +1022,7 @@ class WhaleTrackerBot:
                             result.amount_sol,
                             result.price or 0,
                         )
+                        self._recent_emergency_exits.append(time.time())
                     continue
 
         # Standard exits (TP/SL/time/trailing stop)
@@ -1082,44 +1231,97 @@ class WhaleTrackerBot:
         try:
             all_signals = []
             whale_cfg = self.settings.trading.whale
-            delay_seconds = whale_cfg.entry_delay_seconds
 
-            # === PRIMARY: Process whale signals from on-chain monitoring ===
-            whale_signals = await self.process_whale_signals()
+            # === PRIMARY: Whale signals (DISABLED — 11% WR, -0.30 SOL in backtest) ===
+            # Momentum scanner (below) is the active signal source.
+            whale_signals: list = []
 
             if whale_signals:
                 self.logger.info(f"Generated {len(whale_signals)} whale-based signals")
 
             # === SECONDARY: Momentum scanner (every 20 cycles = ~5s) ===
-            # Data-driven thresholds: 12+ buyers, 70%+ buy ratio, 8+ SOL volume
+            # Data-driven thresholds: 15+ buyers, 80%+ buy ratio, 10+ SOL volume
             # The scoring function handles quality differentiation (75-90% ratio scores higher)
             momentum_signals = []
             if self._cycle_count % 20 == 0:
-                momentum_tokens = self.market_metrics.get_momentum_tokens(
-                    window_s=60,
-                    min_unique_buyers=12,
-                    min_buy_ratio=0.70,
-                    min_volume_sol=8.0,
-                )
-                for mt in momentum_tokens[:1]:  # Top 1 momentum token per scan
-                    token_age = self.market_metrics.get_token_age_seconds(mt["token_mint"])
-                    sig = self.signal_generator.generate_momentum_signal(
-                        token_symbol=mt["token_symbol"] or mt["token_mint"][:8],
-                        token_address=mt["token_mint"],
-                        unique_buyers=mt["unique_buyers"],
-                        buy_volume_sol=mt["buy_volume_sol"],
-                        total_volume_sol=mt["total_volume_sol"],
-                        buy_ratio=mt["buy_ratio"],
-                        dev_sold=False,  # Already filtered in get_momentum_tokens
-                        token_age_seconds=token_age,
+                # Circuit breaker: if 5 emergency exits occurred within the last 20 minutes,
+                # the market is rug-heavy — pause momentum scanning for 15 minutes
+                _now = time.time()
+                if len(self._recent_emergency_exits) >= 5:
+                    _oldest = self._recent_emergency_exits[0]
+                    if _now - _oldest < 1200:  # all 5 within 20 min
+                        if _now > self._momentum_paused_until:
+                            self._momentum_paused_until = _now + 900  # pause 15 min
+                            self.logger.warning(
+                                f"CIRCUIT BREAKER: 5 emergency exits in "
+                                f"{(_now - _oldest) / 60:.0f}min — pausing momentum for 15min"
+                            )
+                if _now < self._momentum_paused_until:
+                    remaining = (self._momentum_paused_until - _now) / 60
+                    self.logger.debug(f"Momentum paused by circuit breaker ({remaining:.0f}min remaining)")
+                else:
+                    # Adaptive time-of-day throttling: use actual win rates from DB
+                    momentum_threshold = 65.0  # Raised from 50 — filters marginal signals
+                    if whale_cfg.tod_throttling_enabled:
+                        # Refresh hourly stats every 100 cycles (~25s)
+                        if self._cycle_count - self._hourly_stats_last_refresh >= 100:
+                            try:
+                                self._hourly_stats = self.db.get_hourly_win_rates(hours_back=48)
+                                self._hourly_stats_last_refresh = self._cycle_count
+                            except Exception:
+                                pass  # Keep stale cache on error
+                        current_hour = datetime.now().hour
+                        hour_data = self._hourly_stats.get(current_hour)
+                        if hour_data and hour_data["total"] >= 5 and hour_data["win_rate"] < 0.35:
+                            momentum_threshold = float(whale_cfg.tod_quiet_momentum_threshold)
+                            self.logger.debug(
+                                f"Adaptive ToD: hour {current_hour} WR={hour_data['win_rate']:.0%} "
+                                f"({hour_data['total']} trades) → threshold raised to {momentum_threshold}"
+                            )
+                        elif current_hour in whale_cfg.tod_quiet_hours:
+                            # Fallback to static quiet hours if not enough data
+                            momentum_threshold = float(whale_cfg.tod_quiet_momentum_threshold)
+
+                    momentum_tokens = self.market_metrics.get_momentum_tokens(
+                        window_s=60,
+                        min_unique_buyers=20,
+                        min_buy_ratio=0.80,
+                        min_volume_sol=10.0,
                     )
-                    if sig.signal_type == SignalType.BUY:
-                        momentum_signals.append(sig)
-                        self.logger.info(
-                            f"Momentum signal: {sig.token_symbol} "
-                            f"(strength={sig.strength:.0f}, buyers={mt['unique_buyers']}, "
-                            f"vol={mt['buy_volume_sol']:.1f} SOL, ratio={mt['buy_ratio']:.0%})"
+                    for mt in momentum_tokens[:1]:  # Top 1 momentum token per scan
+                        token_age = self.market_metrics.get_token_age_seconds(mt["token_mint"])
+                        # Hard gate: token must have ≥60s of trade history (one full scan window).
+                        # Blocks brand-new tokens that rug before we can observe any signal.
+                        # With a 20s entry delay, any token passing this will be ≥80s old at buy.
+                        if token_age is not None and token_age < 60:
+                            self.logger.debug(
+                                f"Momentum skip {mt.get('token_symbol', mt['token_mint'][:8])}: "
+                                f"age {token_age:.0f}s < 60s minimum"
+                            )
+                            continue
+                        trajectory = self.market_metrics.get_price_trajectory(mt["token_mint"], window_s=30)
+                        pump_mult = self.market_metrics.get_token_pump_multiple(mt["token_mint"])
+                        sig = self.signal_generator.generate_momentum_signal(
+                            token_symbol=mt["token_symbol"] or mt["token_mint"][:8],
+                            token_address=mt["token_mint"],
+                            unique_buyers=mt["unique_buyers"],
+                            buy_volume_sol=mt["buy_volume_sol"],
+                            total_volume_sol=mt["total_volume_sol"],
+                            buy_ratio=mt["buy_ratio"],
+                            dev_sold=False,  # Already filtered in get_momentum_tokens
+                            token_age_seconds=token_age,
+                            price_trajectory=trajectory,
+                            pump_multiple=pump_mult,
+                            min_threshold=momentum_threshold,
                         )
+                        if sig.signal_type == SignalType.BUY:
+                            momentum_signals.append(sig)
+                            self.logger.info(
+                                f"Momentum signal: {sig.token_symbol} "
+                                f"(strength={sig.strength:.0f}, buyers={mt['unique_buyers']}, "
+                                f"vol={mt['buy_volume_sol']:.1f} SOL, ratio={mt['buy_ratio']:.0%}, "
+                                f"threshold={momentum_threshold:.0f})"
+                            )
 
             # Combine all signal sources
             all_new_signals = whale_signals + momentum_signals
@@ -1132,13 +1334,24 @@ class WhaleTrackerBot:
                     # Capture which whales are converging on this token right now
                     convergence = self.market_metrics.get_convergence(sig.token_address, tracked_addresses)
                     convergence_wallets = convergence.wallets if convergence else []
-                    if delay_seconds > 0:
+                    # Per-strategy delay: whale acts fast, momentum filters quick rugs
+                    if sig.strategy == "whale":
+                        signal_delay = whale_cfg.whale_entry_delay_seconds
+                    elif sig.strategy == "momentum":
+                        signal_delay = whale_cfg.momentum_entry_delay_seconds
+                    else:
+                        signal_delay = whale_cfg.entry_delay_seconds
+
+                    if signal_delay > 0:
                         if sig.token_address not in self._delayed_signals:
-                            self._delayed_signals[sig.token_address] = (sig, now, convergence_wallets)
+                            # Snapshot price at queue time for price-change validation at expiry
+                            snapshot_price = await self.trader.get_token_price(sig.token_address)
+                            self._delayed_signals[sig.token_address] = (sig, now, convergence_wallets, snapshot_price, signal_delay)
                             self.logger.info(
-                                f"Signal queued for {delay_seconds}s delay: "
+                                f"Signal queued for {signal_delay}s delay: "
                                 f"{sig.token_symbol} (strength={sig.strength:.0f}, "
-                                f"converging_wallets={len(convergence_wallets)})"
+                                f"converging_wallets={len(convergence_wallets)}, "
+                                f"price_snapshot={snapshot_price})"
                             )
                     else:
                         # No delay configured — execute immediately
@@ -1147,9 +1360,9 @@ class WhaleTrackerBot:
             # Check delayed signals that are ready to execute
             if self._delayed_signals:
                 expired_keys = []
-                for token_addr, (sig, queued_at, conv_wallets) in self._delayed_signals.items():
+                for token_addr, (sig, queued_at, conv_wallets, snapshot_price, signal_delay) in self._delayed_signals.items():
                     elapsed = now - queued_at
-                    if elapsed >= delay_seconds:
+                    if elapsed >= signal_delay:
                         # Re-check for rug indicators during delay period
                         if self.market_metrics.has_dev_sold(token_addr):
                             self.logger.warning(
@@ -1179,6 +1392,25 @@ class WhaleTrackerBot:
                                 )
                                 expired_keys.append(token_addr)
                                 continue
+                        # Price validation: skip if already pumped >15% or faded >15%
+                        if snapshot_price and snapshot_price > 0:
+                            current_price_check = await self.trader.get_token_price(token_addr)
+                            if current_price_check and current_price_check > 0:
+                                price_change = (current_price_check - snapshot_price) / snapshot_price
+                                if price_change > 0.15:
+                                    self.logger.warning(
+                                        f"Delayed signal DROPPED: {sig.token_symbol} — "
+                                        f"already pumped +{price_change:.0%} during {elapsed:.0f}s delay"
+                                    )
+                                    expired_keys.append(token_addr)
+                                    continue
+                                elif price_change < -0.15:
+                                    self.logger.warning(
+                                        f"Delayed signal DROPPED: {sig.token_symbol} — "
+                                        f"price faded {price_change:.0%} during {elapsed:.0f}s delay"
+                                    )
+                                    expired_keys.append(token_addr)
+                                    continue
                         self.logger.info(
                             f"Delayed signal READY: {sig.token_symbol} "
                             f"(waited {elapsed:.0f}s, strength={sig.strength:.0f})"
@@ -1278,7 +1510,11 @@ class WhaleTrackerBot:
         cycle_interval_s = whale_cfg.cycle_interval_ms / 1000.0
         sentiment_every_n = whale_cfg.sentiment_every_n_cycles
 
-        self.logger.info(f"Starting bot in {self.mode} mode")
+        # Clear signal grades for fresh session feedback loop
+        self.db.clear_signal_grades()
+        self.logger.info("Signal grades cleared for new session")
+
+        self.logger.info(f"Starting bot in {self.mode} mode (session #{self._session_id})")
         self.logger.info(
             f"Fast cycle: {whale_cfg.cycle_interval_ms}ms | "
             f"Sentiment every {sentiment_every_n} cycles "
@@ -1334,6 +1570,15 @@ class WhaleTrackerBot:
         await self.whale_tracker.stop()
         await self.new_token_detector.stop()
         await self.event_bus.stop()
+
+        # End the trading session
+        if hasattr(self, '_session_id') and self._session_id:
+            try:
+                portfolio = await self.trader.get_portfolio()
+                self.db.end_session(self._session_id, portfolio.total_value_sol)
+                self.logger.info(f"Ended trading session #{self._session_id} (final: {portfolio.total_value_sol:.4f} SOL)")
+            except Exception as e:
+                self.logger.error(f"Failed to end session: {e}")
 
         # Cleanup trading
         await self.pumpfun.close()

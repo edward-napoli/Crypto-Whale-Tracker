@@ -146,7 +146,10 @@ class WhaleConfig:
     # Emergency exit: immediately sell if LP is removed
     emergency_exit_on_lp_removal: bool = True
     # Entry delay: wait N seconds after signal before executing (filters quick rug pulls)
-    entry_delay_seconds: int = 5
+    entry_delay_seconds: int = 60
+    # Per-strategy entry delays (override entry_delay_seconds)
+    whale_entry_delay_seconds: int = 5
+    momentum_entry_delay_seconds: int = 20
     # Graduation sniping: auto-buy when PumpFun token graduates to Raydium
     graduation_sniping_enabled: bool = True
     # WebSocket URL for Solana (use paid RPC for reliable streaming)
@@ -156,6 +159,10 @@ class WhaleConfig:
     pumpportal_enabled: bool = True
     # Keep Solana WS for Raydium-only monitoring (secondary)
     solana_ws_enabled: bool = True
+    # Time-of-day throttling: raise momentum threshold during historically bad hours
+    tod_throttling_enabled: bool = True
+    tod_quiet_hours: list[int] = field(default_factory=lambda: [4, 5, 6, 7, 8])
+    tod_quiet_momentum_threshold: int = 65
 
 
 @dataclass

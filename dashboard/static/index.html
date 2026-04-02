@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Cache-Control" content="no-store">
 <title>Whale Tracker Dashboard</title>
 <script src="https://cdn.plot.ly/plotly-2.27.0.min.js"></script>
 <style>
@@ -137,6 +138,14 @@ tr:hover { background: rgba(255,255,255,0.02); }
   max-width: 200px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .trade-reason:hover { white-space: normal; overflow: visible; }
+.chart-btn {
+  background: var(--bg-secondary); color: var(--accent-cyan); border: 1px solid var(--border);
+  padding: 2px 8px; border-radius: 4px; cursor: pointer; font-size: 11px;
+  font-family: inherit; transition: all 0.2s;
+}
+.chart-btn:hover { border-color: var(--accent-cyan); background: rgba(0,188,212,0.1); }
+.candle-row td { padding: 0 !important; border-bottom: 1px solid var(--border); }
+.candle-chart { width: 100%; height: 200px; }
 
 /* Pagination */
 .pagination {
@@ -197,6 +206,82 @@ tr:hover { background: rgba(255,255,255,0.02); }
   background: rgba(0,188,212,0.02); line-height: 1.5;
 }
 .report-countdown { font-size: 11px; color: var(--text-secondary); margin-top: 8px; text-align: center; }
+
+/* Strategy Breakdown */
+.strat-col { text-align: center; }
+.strat-col h3 { font-size: 14px; margin-bottom: 8px; }
+.strat-bar { height: 6px; border-radius: 3px; background: var(--bg-secondary); overflow: hidden; margin: 4px 0; }
+.strat-bar-fill { height: 100%; border-radius: 3px; }
+
+/* Hourly Heatmap */
+.heatmap-grid { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; }
+.heatmap-cell {
+  text-align: center; padding: 6px 2px; border-radius: 3px; font-size: 10px;
+  cursor: default; position: relative; font-weight: 600;
+}
+.heatmap-cell .heatmap-tip {
+  display: none; position: absolute; bottom: 100%; left: 50%; transform: translateX(-50%);
+  background: #000; color: #fff; padding: 4px 8px; border-radius: 4px; font-size: 11px;
+  white-space: nowrap; z-index: 10; font-weight: 400;
+}
+.heatmap-cell:hover .heatmap-tip { display: block; }
+
+/* Trade Filters */
+.filter-row {
+  display: flex; gap: 8px; margin-bottom: 10px; align-items: center; flex-wrap: wrap;
+}
+.filter-select, .filter-input {
+  background: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border);
+  padding: 4px 8px; border-radius: 4px; font-size: 12px; font-family: inherit;
+}
+.filter-input { width: 140px; }
+
+/* Risk Metrics */
+.risk-grid { display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 8px; }
+
+/* Cumulative P&L */
+#cumulative-pnl-chart { width: 100%; height: 250px; }
+
+/* Session Tabs */
+.session-tabs-row {
+  padding: 0 24px 0 24px; margin-bottom: -4px;
+}
+.session-tabs {
+  display: flex; gap: 4px; flex-wrap: wrap; align-items: center;
+}
+.session-tab {
+  background: var(--bg-secondary); color: var(--text-secondary);
+  border: 1px solid var(--border); border-bottom: none;
+  padding: 5px 12px; border-radius: 6px 6px 0 0; cursor: pointer;
+  font-size: 11px; font-family: inherit; transition: all 0.15s;
+  white-space: nowrap;
+}
+.session-tab:hover { color: var(--text-primary); border-color: var(--accent-cyan); }
+.session-tab.active {
+  background: var(--bg-card); color: var(--accent-cyan);
+  border-color: var(--accent-cyan); font-weight: 600;
+}
+.session-banner {
+  background: rgba(255,165,2,0.08); border: 1px solid rgba(255,165,2,0.3);
+  border-radius: 6px; padding: 6px 14px; margin: 8px 0 4px;
+  display: flex; align-items: center; gap: 12px; font-size: 12px;
+  color: var(--accent-yellow);
+}
+.session-banner button {
+  background: none; border: 1px solid var(--accent-yellow); color: var(--accent-yellow);
+  padding: 2px 8px; border-radius: 4px; cursor: pointer; font-size: 11px;
+  font-family: inherit;
+}
+.session-banner button:hover { background: rgba(255,165,2,0.15); }
+
+/* Live position chart */
+.pos-chart-btn {
+  background: var(--bg-secondary); color: var(--accent-cyan); border: 1px solid var(--border);
+  padding: 2px 6px; border-radius: 4px; cursor: pointer; font-size: 10px; font-family: inherit;
+}
+.pos-chart-btn:hover { border-color: var(--accent-cyan); }
+.pos-candle-row td { padding: 0 !important; }
+.pos-candle-chart { width: 100%; height: 150px; }
 </style>
 </head>
 <body>
@@ -205,6 +290,8 @@ tr:hover { background: rgba(255,255,255,0.02); }
   <h1>Whale Tracker Dashboard</h1>
   <div class="header-right">
     <span id="mode-badge" class="badge badge-paper">PAPER</span>
+    <span style="color:var(--accent-cyan);">Session <strong id="session-id">#-</strong></span>
+    <span id="session-start" style="font-size:11px;color:var(--text-secondary)"></span>
     <span><span id="pp-dot" class="status-dot dot-red"></span>PumpPortal</span>
     <span><span id="ws-dot" class="status-dot dot-red"></span>Solana WS</span>
     <span>Cycles: <strong id="cycle-count">0</strong></span>
@@ -221,6 +308,66 @@ tr:hover { background: rgba(255,255,255,0.02); }
   <div class="card">
     <div class="card-title">Portfolio Value Over Time</div>
     <div id="equity-chart"></div>
+  </div>
+</div>
+
+<!-- Cumulative P&L + Risk Metrics Row -->
+<div class="grid" style="padding-top:0">
+  <div class="card">
+    <div class="card-title">Cumulative Realized P&L</div>
+    <div id="cumulative-pnl-chart"></div>
+  </div>
+  <div class="card">
+    <div class="card-title">Risk Metrics</div>
+    <div class="risk-grid">
+      <div class="stat-item">
+        <div class="stat-label">Max Drawdown</div>
+        <div class="stat-value red" id="max-drawdown" style="font-size:16px">0.0%</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Current Drawdown</div>
+        <div class="stat-value" id="current-drawdown" style="font-size:16px">0.0%</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Sharpe Ratio</div>
+        <div class="stat-value cyan" id="sharpe-ratio" style="font-size:16px">0.00</div>
+      </div>
+      <div class="stat-item">
+        <div class="stat-label">Overall Win Rate</div>
+        <div class="stat-value" id="overall-win-rate" style="font-size:16px">0%</div>
+      </div>
+    </div>
+    <div style="margin-top:12px;">
+      <div class="stat-label">Sizing Multiplier</div>
+      <div class="stat-value cyan" id="sizing-multiplier" style="font-size:16px">1.0x</div>
+    </div>
+  </div>
+</div>
+
+<!-- Strategy Breakdown + Hourly Heatmap -->
+<div class="grid" style="padding-top:0">
+  <div class="card">
+    <div class="card-title">Strategy Performance</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;" id="strategy-breakdown">
+      <div class="strat-col">
+        <h3 style="color:var(--accent-cyan)">Whale</h3>
+        <div class="stat-label">Trades: <span id="strat-whale-trades">0</span></div>
+        <div class="strat-bar"><div class="strat-bar-fill" id="strat-whale-bar" style="width:0%;background:var(--accent-green)"></div></div>
+        <div class="stat-label">Win Rate: <span id="strat-whale-wr">0%</span></div>
+        <div class="stat-label">P&L: <span id="strat-whale-pnl" class="pnl-pos">+0.0000</span></div>
+      </div>
+      <div class="strat-col">
+        <h3 style="color:var(--accent-yellow)">Momentum</h3>
+        <div class="stat-label">Trades: <span id="strat-momentum-trades">0</span></div>
+        <div class="strat-bar"><div class="strat-bar-fill" id="strat-momentum-bar" style="width:0%;background:var(--accent-green)"></div></div>
+        <div class="stat-label">Win Rate: <span id="strat-momentum-wr">0%</span></div>
+        <div class="stat-label">P&L: <span id="strat-momentum-pnl" class="pnl-pos">+0.0000</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-title">Hourly Performance (Win Rate by Hour)</div>
+    <div class="heatmap-grid" id="hourly-heatmap"></div>
   </div>
 </div>
 
@@ -307,11 +454,11 @@ tr:hover { background: rgba(255,255,255,0.02); }
       <thead>
         <tr>
           <th>Token</th><th>Strategy</th><th>Entry SOL</th><th>Current Value</th>
-          <th>P&L</th><th>P&L %</th><th>Hold Time</th>
+          <th>P&L</th><th>P&L %</th><th>Hold Time</th><th>Chart</th>
         </tr>
       </thead>
       <tbody id="positions-body">
-        <tr><td colspan="7" style="text-align:center;color:var(--text-secondary)">No open positions</td></tr>
+        <tr><td colspan="8" style="text-align:center;color:var(--text-secondary)">No open positions</td></tr>
       </tbody>
     </table>
   </div>
@@ -340,6 +487,11 @@ tr:hover { background: rgba(255,255,255,0.02); }
   </div>
 </div>
 
+<!-- Session Tabs -->
+<div class="session-tabs-row">
+  <div class="session-tabs" id="session-tabs"></div>
+</div>
+
 <!-- Trade History -->
 <div class="grid" style="padding-top:0">
   <div class="card full-width">
@@ -347,17 +499,37 @@ tr:hover { background: rgba(255,255,255,0.02); }
       <span>Trade History</span>
       <span id="history-count" class="page-info"></span>
     </div>
+    <div id="session-banner" class="session-banner" style="display:none">
+      <span id="session-banner-text"></span>
+      <button onclick="switchToSession(null)">Back to current session</button>
+    </div>
+    <div class="filter-row">
+      <select class="filter-select" id="filter-strategy" onchange="applyTradeFilters()">
+        <option value="">All Strategies</option>
+        <option value="whale">Whale</option>
+        <option value="momentum">Momentum</option>
+      </select>
+      <select class="filter-select" id="filter-result" onchange="applyTradeFilters()">
+        <option value="">All Results</option>
+        <option value="win">Wins</option>
+        <option value="loss">Losses</option>
+      </select>
+      <input class="filter-input" id="filter-token" type="text" placeholder="Search token..." oninput="applyTradeFilters()">
+      <label style="display:flex;align-items:center;gap:4px;font-size:12px;color:var(--text-secondary);cursor:pointer;margin-left:auto;">
+        <input type="checkbox" id="filter-all-sessions" onchange="applyTradeFilters()" checked> All Sessions
+      </label>
+    </div>
     <div style="overflow-x:auto;">
       <table>
         <thead>
           <tr>
-            <th>Time</th><th>Token</th><th>Entry</th><th>Exit</th>
+            <th>Buy Time</th><th>Sell Time</th><th>Token</th><th>Entry</th><th>Exit</th>
             <th>P&L (SOL)</th><th>P&L %</th><th>Hold Time</th>
-            <th>Strategy</th><th>Reason</th>
+            <th>Strategy</th><th>Reason</th><th>Chart</th>
           </tr>
         </thead>
         <tbody id="history-body">
-          <tr><td colspan="9" style="text-align:center;color:var(--text-secondary)">No completed trades yet</td></tr>
+          <tr><td colspan="11" style="text-align:center;color:var(--text-secondary)">No completed trades yet</td></tr>
         </tbody>
       </table>
     </div>
@@ -447,6 +619,10 @@ let firstLoad = true;
 let historyPage = 1;
 let historyTotalPages = 1;
 const HISTORY_PER_PAGE = 25;
+let currentSessionId = null;    // DB id of the live session
+let viewingSessionId = null;    // null = live, number = viewing a past session
+let allSessions = [];           // [{id, started_at, ended_at, initial_balance, final_balance}]
+const openPosCandleCharts = {};
 
 // ---- Plotly Config ----
 const plotlyLayout = {
@@ -471,6 +647,15 @@ Plotly.newPlot('equity-chart', [{
   x: [], y: [], type: 'scatter', mode: 'lines',
   line: { color: '#00bcd4', width: 2 },
   fill: 'tozeroy', fillcolor: 'rgba(0,188,212,0.1)',
+}], {
+  ...plotlyLayout,
+  yaxis: { ...plotlyLayout.yaxis, title: 'SOL' },
+  xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+}, plotlyConfig);
+
+Plotly.newPlot('cumulative-pnl-chart', [{
+  x: [], y: [], type: 'scatter', mode: 'lines+markers',
+  line: { color: '#00d4aa', width: 2, shape: 'hv' },
 }], {
   ...plotlyLayout,
   yaxis: { ...plotlyLayout.yaxis, title: 'SOL' },
@@ -516,6 +701,172 @@ function shortType(t) {
     'position_opened': 'POS OPEN', 'position_closed': 'POS CLOSE',
   };
   return map[t] || t.toUpperCase();
+}
+
+// ---- Session Tracking ----
+function getSessionNumber(id) {
+  // Returns 1-based sequential index of a session (oldest = #1)
+  const idx = allSessions.findIndex(s => s.id === id);
+  return idx >= 0 ? idx + 1 : '?';
+}
+
+function checkSessionChange(sessionInfo) {
+  if (!sessionInfo) return;
+  const newId = sessionInfo.session_id;
+  if (currentSessionId !== null && newId !== null && newId !== currentSessionId) {
+    // Session changed — reload list then clear portfolio data
+    loadSessions().then(() => clearSessionData(newId));
+  }
+  currentSessionId = newId;
+  updateSessionBadge(newId, sessionInfo.started_at);
+}
+
+function updateSessionBadge(id, startedAt) {
+  const seqNum = getSessionNumber(id);
+  const sidEl = document.getElementById('session-id');
+  if (sidEl) sidEl.textContent = '#' + seqNum;
+  const ssEl = document.getElementById('session-start');
+  if (ssEl && startedAt) {
+    ssEl.textContent = new Date(startedAt).toLocaleTimeString();
+  }
+}
+
+async function loadSessions() {
+  try {
+    const resp = await fetch('/api/sessions');
+    if (!resp.ok) return;
+    const data = await resp.json();
+    // Sort oldest first so index = session number
+    allSessions = (data.sessions || []).sort(
+      (a, b) => new Date(a.started_at) - new Date(b.started_at)
+    );
+    if (data.current_session_id && currentSessionId === null) {
+      currentSessionId = data.current_session_id;
+    }
+    renderSessionTabs(data.current_session_id || currentSessionId);
+    // Refresh the badge now that we have the list
+    if (currentSessionId) {
+      const info = allSessions.find(s => s.id === currentSessionId);
+      updateSessionBadge(currentSessionId, info?.started_at);
+    }
+  } catch(e) {
+    console.error('Failed to load sessions:', e);
+  }
+}
+
+function renderSessionTabs(liveSessionId) {
+  const container = document.getElementById('session-tabs');
+  if (!container) return;
+  if (allSessions.length === 0) { container.innerHTML = ''; return; }
+
+  container.innerHTML = allSessions.map((s, i) => {
+    const num = i + 1;
+    const isLive = s.id === liveSessionId;
+    const isActive = viewingSessionId === null ? isLive : s.id === viewingSessionId;
+    const dt = s.started_at ? new Date(s.started_at) : null;
+    const label = dt
+      ? dt.toLocaleDateString('en-US', { month:'short', day:'numeric' })
+        + ' ' + dt.toLocaleTimeString('en-US', { hour:'numeric', minute:'2-digit', hour12:true })
+      : '';
+    const livePip = isLive ? ' <span style="color:var(--accent-green)">●</span>' : '';
+    return `<button class="session-tab${isActive ? ' active' : ''}" onclick="switchToSession(${isLive ? null : s.id})">#${num}${livePip} <span style="font-size:10px;opacity:0.7">${label}</span></button>`;
+  }).join('');
+}
+
+async function switchToSession(sessionId) {
+  // sessionId = null means live/current session
+  viewingSessionId = sessionId;
+
+  // Update tab highlight
+  renderSessionTabs(currentSessionId);
+
+  const banner = document.getElementById('session-banner');
+  const bannerText = document.getElementById('session-banner-text');
+
+  if (sessionId === null) {
+    // Back to live view
+    if (banner) banner.style.display = 'none';
+    fetchTradeHistory(1);
+    fetchAnalytics();
+  } else {
+    // Viewing a past session
+    const idx = allSessions.findIndex(s => s.id === sessionId);
+    const num = idx + 1;
+    const s = allSessions[idx];
+    const dt = s?.started_at ? new Date(s.started_at).toLocaleString() : '';
+    if (banner) banner.style.display = 'flex';
+    if (bannerText) bannerText.textContent = `Viewing Session #${num} — started ${dt}`;
+    fetchTradeHistory(1);
+    fetchAnalytics(sessionId);
+  }
+}
+
+function clearSessionData(newId) {
+  const seqNum = getSessionNumber(newId);
+  console.log(`[Dashboard] New session #${seqNum} (DB id ${newId}) started — clearing portfolio data`);
+
+  // Clear equity chart (session-specific)
+  Plotly.react('equity-chart', [{
+    x: [], y: [], type: 'scatter', mode: 'lines',
+    line: { color: '#00bcd4', width: 2 },
+    fill: 'tozeroy', fillcolor: 'rgba(0,188,212,0.1)',
+  }], {
+    ...plotlyLayout,
+    yaxis: { ...plotlyLayout.yaxis, title: 'SOL' },
+    xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+  }, plotlyConfig);
+
+  // Clear cumulative P&L chart (session-specific)
+  Plotly.react('cumulative-pnl-chart', [{
+    x: [], y: [], type: 'scatter', mode: 'lines+markers',
+    line: { color: '#00d4aa', width: 2, shape: 'hv' },
+  }], {
+    ...plotlyLayout,
+    yaxis: { ...plotlyLayout.yaxis, title: 'SOL' },
+    xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+  }, plotlyConfig);
+
+  // Clear trade history table (session-specific)
+  document.getElementById('history-body').innerHTML =
+    '<tr><td colspan="11" style="text-align:center;color:var(--accent-yellow)">New session started — no trades yet</td></tr>';
+  document.getElementById('history-count').textContent = '';
+  document.getElementById('history-pagination').style.display = 'none';
+  historyPage = 1;
+
+  // Reset strategy breakdown (session-specific)
+  document.getElementById('strat-whale-trades').textContent = '0';
+  document.getElementById('strat-whale-wr').textContent = '0%';
+  document.getElementById('strat-whale-pnl').textContent = '+0.0000';
+  document.getElementById('strat-whale-bar').style.width = '0%';
+  document.getElementById('strat-momentum-trades').textContent = '0';
+  document.getElementById('strat-momentum-wr').textContent = '0%';
+  document.getElementById('strat-momentum-pnl').textContent = '+0.0000';
+  document.getElementById('strat-momentum-bar').style.width = '0%';
+
+  // Reset risk metrics (session-specific)
+  document.getElementById('max-drawdown').textContent = '0.0%';
+  document.getElementById('current-drawdown').textContent = '0.0%';
+  document.getElementById('sharpe-ratio').textContent = '0.00';
+  document.getElementById('overall-win-rate').textContent = '0%';
+  document.getElementById('sizing-multiplier').textContent = '1.0x';
+
+  // Clear heatmap (session-specific)
+  document.getElementById('hourly-heatmap').innerHTML = '';
+
+  // NOTE: whale metrics, market stats, top wallets, and event feed are NOT cleared —
+  // they accumulate across sessions as persistent bot knowledge.
+
+  // Log to event feed (insert at top, don't clear it)
+  const feed = document.getElementById('event-feed');
+  const resetItem = document.createElement('div');
+  resetItem.className = 'feed-item';
+  resetItem.innerHTML = `<span class="feed-time">now</span><span class="feed-type" style="color:var(--accent-yellow);min-width:110px">NEW SESSION</span><span>Session #${seqNum} started — portfolio data cleared</span>`;
+  if (feed.firstChild) feed.insertBefore(resetItem, feed.firstChild);
+  else feed.appendChild(resetItem);
+
+  // Reload session tabs and switch view back to current
+  viewingSessionId = null;
+  loadSessions();
 }
 
 // ---- Updaters ----
@@ -564,13 +915,13 @@ function updateEquityCurve(history) {
 function updatePositions(positions) {
   const tbody = document.getElementById('positions-body');
   if (!positions || positions.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary)">No open positions</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-secondary)">No open positions</td></tr>';
     return;
   }
-  tbody.innerHTML = positions.map(p => {
+  tbody.innerHTML = positions.map((p, i) => {
     const url = tokenUrl(p.token_address, 'pumpfun');
     return `
-    <tr>
+    <tr id="pos-row-${i}">
       <td><a href="${url}" target="_blank" rel="noopener" class="token-link">${p.token_symbol}</a></td>
       <td>${p.strategy}</td>
       <td>${fmt(p.entry_amount_sol)}</td>
@@ -578,8 +929,105 @@ function updatePositions(positions) {
       <td class="${pnlClass(p.unrealized_pnl_sol)}">${fmtPnl(p.unrealized_pnl_sol)}</td>
       <td class="${pnlClass(p.unrealized_pnl_percent)}">${fmtPct(p.unrealized_pnl_percent)}</td>
       <td>${timeAgo(p.opened_at)}</td>
+      <td><button class="pos-chart-btn" onclick="togglePosChart(${i}, '${p.token_symbol}')">Chart</button></td>
+    </tr>
+    <tr class="pos-candle-row" id="pos-candle-${i}" style="display:none">
+      <td colspan="8"><div class="pos-candle-chart" id="pos-candle-chart-${i}"></div></td>
     </tr>`;
   }).join('');
+}
+
+function togglePosChart(idx, symbol) {
+  const row = document.getElementById(`pos-candle-${idx}`);
+  if (!row) return;
+  if (row.style.display === 'none') {
+    row.style.display = '';
+    openPosCandleCharts[idx] = true;
+    Plotly.newPlot(`pos-candle-chart-${idx}`, [{
+      x: [], open: [], high: [], low: [], close: [],
+      type: 'candlestick',
+      increasing: { line: { color: '#00d4aa' } },
+      decreasing: { line: { color: '#ff4757' } },
+    }], {
+      ...plotlyLayout, margin: { t: 5, r: 10, b: 20, l: 45 },
+      xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+      yaxis: { ...plotlyLayout.yaxis, title: 'Price' },
+    }, plotlyConfig);
+  } else {
+    row.style.display = 'none';
+    delete openPosCandleCharts[idx];
+  }
+}
+
+function buildCandles(ticks, bucketSeconds) {
+  if (!ticks || ticks.length < 2) return [];
+  const buckets = {};
+  ticks.forEach(tick => {
+    let price, ts;
+    if (Array.isArray(tick)) {
+      // Format stored by paper.py: [unix_timestamp_seconds, price]
+      ts = tick[0] * 1000;
+      price = tick[1];
+    } else if (typeof tick === 'number') {
+      price = tick;
+      ts = Date.now();
+    } else {
+      price = tick.price || 0;
+      ts = tick.timestamp ? tick.timestamp * 1000 : Date.now();
+    }
+    const bucket = Math.floor(ts / (bucketSeconds * 1000)) * bucketSeconds * 1000;
+    if (!buckets[bucket]) {
+      buckets[bucket] = { o: price, h: price, l: price, c: price, t: new Date(bucket).toISOString() };
+    } else {
+      buckets[bucket].h = Math.max(buckets[bucket].h, price);
+      buckets[bucket].l = Math.min(buckets[bucket].l, price);
+      buckets[bucket].c = price;
+    }
+  });
+  return Object.values(buckets).sort((a, b) => new Date(a.t) - new Date(b.t));
+}
+
+function updatePriceData(data) {
+  if (!data || !data.positions) return;
+  // Keep portfolio header current (500ms refresh instead of waiting for 2s snapshot)
+  if (data.total_value_sol != null) {
+    document.getElementById('total-value').textContent = fmt(data.total_value_sol);
+    const pnlEl = document.getElementById('total-pnl');
+    pnlEl.textContent = fmtPnl(data.total_pnl_sol) + ' (' + (data.total_pnl_percent >= 0 ? '+' : '') + data.total_pnl_percent.toFixed(1) + '%)';
+    pnlEl.className = 'stat-value ' + (data.total_pnl_sol >= 0 ? 'green' : 'red');
+  }
+  data.positions.forEach((pos, i) => {
+    const row = document.getElementById(`pos-row-${i}`);
+    // Only update cells when we have live price data (null = no realtime price for this position)
+    if (row && pos.current_value_sol != null) {
+      const cells = row.querySelectorAll('td');
+      if (cells.length >= 7) {
+        cells[3].textContent = fmt(pos.current_value_sol);
+        cells[4].textContent = fmtPnl(pos.unrealized_pnl_sol);
+        cells[4].className = pnlClass(pos.unrealized_pnl_sol);
+        cells[5].textContent = fmtPct(pos.unrealized_pnl_percent);
+        cells[5].className = pnlClass(pos.unrealized_pnl_percent);
+      }
+    }
+    if (openPosCandleCharts[i] && pos.recent_ticks && pos.recent_ticks.length > 1) {
+      const candles = buildCandles(pos.recent_ticks, 5);
+      if (candles.length > 0) {
+        Plotly.react(`pos-candle-chart-${i}`, [{
+          x: candles.map(c => c.t),
+          open: candles.map(c => c.o),
+          high: candles.map(c => c.h),
+          low: candles.map(c => c.l),
+          close: candles.map(c => c.c),
+          type: 'candlestick',
+          increasing: { line: { color: '#00d4aa' } },
+          decreasing: { line: { color: '#ff4757' } },
+        }], {
+          ...plotlyLayout, margin: { t: 5, r: 10, b: 20, l: 45 },
+          xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+        }, plotlyConfig);
+      }
+    }
+  });
 }
 
 function updateTrades(trades) {
@@ -628,7 +1076,6 @@ function updateBotState(s) {
     badge.textContent = s.mode.toUpperCase();
     badge.className = 'badge badge-paper';
   }
-  // Update strategy config card
   const delayEl = document.getElementById('cfg-delay');
   if (delayEl && s.entry_delay_seconds != null) delayEl.textContent = s.entry_delay_seconds + 's';
 }
@@ -666,16 +1113,140 @@ function updateEventFeed(events) {
   }).join('');
 }
 
+// ---- Analytics ----
+function applyAnalytics(analytics) {
+  if (!analytics) return;
+  updateStrategyBreakdown(analytics.strategy_breakdown);
+  updateHourlyHeatmap(analytics.hourly_performance);
+  updateCumulativePnl(analytics.cumulative_pnl);
+  updateRiskMetrics(analytics.risk_metrics, analytics.sizing_multiplier);
+}
+
+function updateStrategyBreakdown(breakdown) {
+  if (!breakdown) return;
+  const w = breakdown.whale || { total: 0, wins: 0, pnl: 0 };
+  const m = breakdown.momentum || { total: 0, wins: 0, pnl: 0 };
+  const wWR = w.total > 0 ? (w.wins / w.total * 100) : 0;
+  const mWR = m.total > 0 ? (m.wins / m.total * 100) : 0;
+
+  document.getElementById('strat-whale-trades').textContent = w.total;
+  document.getElementById('strat-whale-wr').textContent = wWR.toFixed(0) + '%';
+  const wPnlEl = document.getElementById('strat-whale-pnl');
+  wPnlEl.textContent = fmtPnl(w.pnl);
+  wPnlEl.className = pnlClass(w.pnl);
+  const wBar = document.getElementById('strat-whale-bar');
+  wBar.style.width = wWR + '%';
+  wBar.style.background = wWR >= 50 ? 'var(--accent-green)' : 'var(--accent-red)';
+
+  document.getElementById('strat-momentum-trades').textContent = m.total;
+  document.getElementById('strat-momentum-wr').textContent = mWR.toFixed(0) + '%';
+  const mPnlEl = document.getElementById('strat-momentum-pnl');
+  mPnlEl.textContent = fmtPnl(m.pnl);
+  mPnlEl.className = pnlClass(m.pnl);
+  const mBar = document.getElementById('strat-momentum-bar');
+  mBar.style.width = mWR + '%';
+  mBar.style.background = mWR >= 50 ? 'var(--accent-green)' : 'var(--accent-red)';
+}
+
+function updateHourlyHeatmap(hourly) {
+  const grid = document.getElementById('hourly-heatmap');
+  if (!hourly) { grid.innerHTML = ''; return; }
+  let html = '';
+  for (let h = 0; h < 24; h++) {
+    const data = hourly[h] || hourly[String(h)] || { total: 0, wins: 0, pnl: 0 };
+    const wr = data.total > 0 ? data.wins / data.total : null;
+    let bg = '#2a2a4a'; let color = '#8892b0';
+    if (wr !== null) {
+      if (wr >= 0.6) { bg = 'rgba(0,212,170,0.3)'; color = '#00d4aa'; }
+      else if (wr >= 0.4) { bg = 'rgba(255,165,2,0.3)'; color = '#ffa502'; }
+      else if (data.total > 0) { bg = 'rgba(255,71,87,0.3)'; color = '#ff4757'; }
+    }
+    const tip = data.total > 0
+      ? `${h}:00 — ${data.total} trades, ${(wr*100).toFixed(0)}% WR, ${fmtPnl(data.pnl)} SOL`
+      : `${h}:00 — no trades`;
+    html += `<div class="heatmap-cell" style="background:${bg};color:${color}"><div class="heatmap-tip">${tip}</div>${h}</div>`;
+  }
+  grid.innerHTML = html;
+}
+
+function updateCumulativePnl(cumulativePnl) {
+  if (!cumulativePnl || cumulativePnl.length === 0) return;
+  const x = cumulativePnl.map(p => p.exit_time || p.time);
+  const y = cumulativePnl.map(p => p.cumulative_pnl);
+  const colors = y.map(v => v >= 0 ? '#00d4aa' : '#ff4757');
+  Plotly.react('cumulative-pnl-chart', [{
+    x, y, type: 'scatter', mode: 'lines+markers',
+    line: { color: '#00d4aa', width: 2, shape: 'hv' },
+    marker: { color: colors, size: 6 },
+    fill: 'tozeroy', fillcolor: 'rgba(0,212,170,0.05)',
+  }], {
+    ...plotlyLayout,
+    yaxis: { ...plotlyLayout.yaxis, title: 'SOL' },
+    xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+  }, plotlyConfig);
+}
+
+function updateRiskMetrics(risk, sizingMult) {
+  if (!risk) return;
+  const mdEl = document.getElementById('max-drawdown');
+  mdEl.textContent = (risk.max_drawdown_pct || 0).toFixed(1) + '%';
+  mdEl.className = 'stat-value red';
+
+  const cdEl = document.getElementById('current-drawdown');
+  cdEl.textContent = (risk.current_drawdown_pct || 0).toFixed(1) + '%';
+  cdEl.className = 'stat-value ' + ((risk.current_drawdown_pct || 0) > 5 ? 'red' : 'cyan');
+
+  const sharpe = risk.sharpe_ratio || 0;
+  const sharpeEl = document.getElementById('sharpe-ratio');
+  sharpeEl.textContent = sharpe.toFixed(2);
+  sharpeEl.className = 'stat-value ' + (sharpe >= 1 ? 'green' : sharpe >= 0 ? 'cyan' : 'red');
+
+  const wrEl = document.getElementById('overall-win-rate');
+  const wr = (risk.overall_win_rate || 0) * 100;
+  wrEl.textContent = wr.toFixed(0) + '%';
+  wrEl.className = 'stat-value ' + (wr >= 50 ? 'green' : 'red');
+
+  const smEl = document.getElementById('sizing-multiplier');
+  if (smEl && sizingMult != null) {
+    smEl.textContent = sizingMult.toFixed(1) + 'x';
+    smEl.className = 'stat-value ' + (sizingMult < 0.8 ? 'red' : sizingMult < 1.0 ? 'cyan' : 'green');
+  }
+}
+
 // ---- Trade History ----
 async function fetchTradeHistory(page) {
+  const strategy = document.getElementById('filter-strategy')?.value || '';
+  const result = document.getElementById('filter-result')?.value || '';
+  const token = document.getElementById('filter-token')?.value.trim().toLowerCase() || '';
+  const showAllSessions = document.getElementById('filter-all-sessions')?.checked || false;
   try {
-    const resp = await fetch(`/api/trade-history?page=${page}&per_page=${HISTORY_PER_PAGE}`);
+    let url = `/api/trade-history?page=${page}&per_page=${HISTORY_PER_PAGE}`;
+    if (strategy) url += `&strategy=${encodeURIComponent(strategy)}`;
+    if (result) url += `&result=${encodeURIComponent(result)}`;
+    if (showAllSessions) {
+      url += `&all_sessions=true`;
+    } else if (viewingSessionId !== null) {
+      url += `&view_session_id=${viewingSessionId}`;
+    }
+    const resp = await fetch(url);
     if (!resp.ok) return;
     const data = await resp.json();
+    // Client-side token filter
+    if (token) {
+      data.trades = (data.trades || []).filter(t =>
+        (t.token_symbol || '').toLowerCase().includes(token) ||
+        (t.token_address || '').toLowerCase().includes(token)
+      );
+    }
     renderTradeHistory(data);
   } catch (e) {
     console.error('Trade history fetch error:', e);
   }
+}
+
+function applyTradeFilters() {
+  historyPage = 1;
+  fetchTradeHistory(1);
 }
 
 function renderTradeHistory(data) {
@@ -685,24 +1256,28 @@ function renderTradeHistory(data) {
 
   historyPage = data.page;
   historyTotalPages = data.total_pages;
-
   countEl.textContent = data.total + ' total trades';
 
   if (!data.trades || data.trades.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-secondary)">No completed trades yet</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;color:var(--text-secondary)">No completed trades yet</td></tr>';
     pagination.style.display = 'none';
     return;
   }
 
-  tbody.innerHTML = data.trades.map(t => {
+  tbody.innerHTML = data.trades.map((t, i) => {
     const url = t.trade_url || tokenUrl(t.token_address, t.platform);
     const rowClass = t.pnl_sol >= 0 ? 'history-row-win' : 'history-row-loss';
     const reasons = t.signal_reasons && t.signal_reasons.length > 0
       ? t.signal_reasons.join('; ')
       : (t.exit_reason || '-');
+    const buyTime = t.entry_time ? new Date(t.entry_time).toLocaleTimeString() : '-';
+    const sellTime = t.exit_time ? new Date(t.exit_time).toLocaleTimeString() : '-';
+    const hasPriceHistory = t.price_history && t.price_history.length > 0;
+    const phJson = hasPriceHistory ? JSON.stringify(t.price_history).replace(/'/g, "\\'") : '[]';
     return `
-    <tr class="${rowClass}">
-      <td>${timeAgo(t.exit_time)}</td>
+    <tr class="${rowClass}" id="hist-row-${i}">
+      <td style="font-size:11px">${buyTime}</td>
+      <td style="font-size:11px">${sellTime}</td>
       <td><a href="${url}" target="_blank" rel="noopener" class="token-link">${t.token_symbol}</a></td>
       <td>${fmt(t.entry_amount_sol)}</td>
       <td>${fmt(t.exit_amount_sol)}</td>
@@ -711,10 +1286,13 @@ function renderTradeHistory(data) {
       <td>${fmtHoldTime(t.hold_time_seconds)}</td>
       <td>${t.strategy}</td>
       <td><div class="trade-reason" title="${reasons}">${reasons}</div></td>
+      <td>${hasPriceHistory ? `<button class="chart-btn" onclick='toggleHistChart(${i}, ${phJson})'>Chart</button>` : '-'}</td>
+    </tr>
+    <tr class="candle-row" id="hist-candle-${i}" style="display:none">
+      <td colspan="11"><div class="candle-chart" id="hist-candle-chart-${i}"></div></td>
     </tr>`;
   }).join('');
 
-  // Pagination controls
   if (data.total_pages > 1) {
     pagination.style.display = 'flex';
     document.getElementById('history-prev').disabled = data.page <= 1;
@@ -725,16 +1303,59 @@ function renderTradeHistory(data) {
   }
 }
 
+function toggleHistChart(idx, priceHistory) {
+  const row = document.getElementById(`hist-candle-${idx}`);
+  if (!row) return;
+  if (row.style.display === 'none') {
+    row.style.display = '';
+    if (!priceHistory || priceHistory.length === 0) return;
+    // Parse [unix_seconds, price] tuples into x/y arrays
+    const xs = [], ys = [];
+    priceHistory.forEach(tick => {
+      const ts = Array.isArray(tick) ? tick[0] * 1000 : (tick.timestamp ? tick.timestamp * 1000 : Date.now());
+      const price = Array.isArray(tick) ? tick[1] : (tick.price || 0);
+      xs.push(new Date(ts).toISOString());
+      ys.push(price);
+    });
+    // Use line+markers for 2+ points, just markers for a single tick
+    const mode = xs.length > 1 ? 'lines+markers' : 'markers';
+    // Determine line color based on price trend (green = up, red = down)
+    const lineColor = ys.length < 2 ? '#00bcd4' : (ys[ys.length - 1] >= ys[0] ? '#00d4aa' : '#ff4757');
+    Plotly.newPlot(`hist-candle-chart-${idx}`, [{
+      x: xs, y: ys,
+      type: 'scatter', mode,
+      line: { color: lineColor, width: 2 },
+      marker: { color: lineColor, size: 5 },
+    }], {
+      ...plotlyLayout, margin: { t: 5, r: 10, b: 25, l: 60 },
+      xaxis: { ...plotlyLayout.xaxis, type: 'date' },
+      yaxis: { ...plotlyLayout.yaxis, tickformat: '.3e', title: 'Price (SOL)' },
+    }, plotlyConfig);
+  } else {
+    row.style.display = 'none';
+  }
+}
+
 function changeHistoryPage(delta) {
   const newPage = historyPage + delta;
   if (newPage < 1 || newPage > historyTotalPages) return;
   fetchTradeHistory(newPage);
 }
 
+async function fetchAnalytics(sessionId) {
+  try {
+    const sid = sessionId !== undefined ? sessionId : (viewingSessionId || 0);
+    const resp = await fetch(`/api/analytics?session_id=${sid || 0}`);
+    if (resp.ok) applyAnalytics(await resp.json());
+  } catch(e) {
+    console.error('Analytics fetch error:', e);
+  }
+}
+
 // ---- Progress Reports ----
 let reportTimer = null;
 let reportMinutes = 15;
-let reportList = [];
+let reportLists = { 15: [], 30: [], 60: [], 1440: [] };
 let countdownTimer = null;
 let nextReportAt = 0;
 
@@ -747,25 +1368,28 @@ function selectInterval(minutes) {
   if (reportTimer) clearInterval(reportTimer);
   if (countdownTimer) clearInterval(countdownTimer);
 
-  // Fetch first report immediately
+  // Show existing reports for this tab immediately, then fetch fresh data
+  renderReports();
   fetchReport();
-
-  // Schedule subsequent reports
   reportTimer = setInterval(fetchReport, minutes * 60 * 1000);
   nextReportAt = Date.now() + minutes * 60 * 1000;
   countdownTimer = setInterval(updateCountdown, 1000);
 }
 
 async function fetchReport() {
+  const minutes = reportMinutes;
   try {
-    const resp = await fetch(`/api/report?interval=${reportMinutes}`);
+    const resp = await fetch(`/api/report?interval=${minutes}`);
     if (!resp.ok) return;
     const report = await resp.json();
-    reportList.unshift(report);
-    if (reportList.length > 50) reportList.pop();
-    renderReports();
-    // Reset countdown
-    nextReportAt = Date.now() + reportMinutes * 60 * 1000;
+    if (!reportLists[minutes]) reportLists[minutes] = [];
+    reportLists[minutes].unshift(report);
+    if (reportLists[minutes].length > 50) reportLists[minutes].pop();
+    // Only re-render if we're still on this interval's tab
+    if (minutes === reportMinutes) {
+      renderReports();
+      nextReportAt = Date.now() + reportMinutes * 60 * 1000;
+    }
   } catch (e) {
     console.error('Report fetch error:', e);
   }
@@ -786,8 +1410,9 @@ function fmtReportTime(iso) {
 
 function renderReports() {
   const feed = document.getElementById('report-feed');
+  const reportList = reportLists[reportMinutes] || [];
   if (reportList.length === 0) {
-    feed.innerHTML = '<div class="report-placeholder">Generating first report...</div>';
+    feed.innerHTML = '<div class="report-placeholder">Generating first report... Next update in <span id="report-countdown">--:--</span></div>';
     return;
   }
 
@@ -801,14 +1426,12 @@ function renderReports() {
     const sig = r.sections.signals;
     const positions = r.sections.positions;
 
-    // Portfolio line
     const valueStr = p.value.toFixed(4);
     const changeDir = p.value_change >= 0 ? '+' : '';
     const changeStr = r.has_baseline ? ` (${changeDir}${p.value_change.toFixed(4)})` : '';
     const pnlDir = p.pnl >= 0 ? '+' : '';
     const portfolioLine = `<strong>${valueStr}</strong> SOL${changeStr} &middot; P&L: <span class="${p.pnl >= 0 ? 'pnl-pos' : 'pnl-neg'}">${pnlDir}${p.pnl.toFixed(4)}</span> (${p.pnl_percent >= 0 ? '+' : ''}${p.pnl_percent.toFixed(1)}%)`;
 
-    // Trading line
     let tradingLine = '<span class="report-detail">No trades executed this period</span>';
     if (t.buys > 0 || t.sells > 0) {
       const parts = [];
@@ -817,16 +1440,10 @@ function renderReports() {
       tradingLine = parts.join(' &middot; ');
     }
 
-    // Whale line
     const whaleLine = `${w.buys_delta} buys, ${w.sells_delta} sells observed &middot; ${w.new_wallets} new wallet${w.new_wallets !== 1 ? 's' : ''} &middot; Tracking <strong>${w.tracked_total}</strong> &middot; ${w.convergence_delta} convergence`;
-
-    // Market line
     const marketLine = `${m.new_tokens} new tokens &middot; ${m.graduations} graduations &middot; ${m.clusters} clusters &middot; ${m.dev_wallets} dev wallets`;
-
-    // Signals line
     const sigLine = `${sig.delayed} in delay queue (${sig.entry_delay_s}s wait)`;
 
-    // Positions line
     let posLine = '<span class="report-detail">No open positions</span>';
     if (positions.length > 0) {
       posLine = positions.map(pos => {
@@ -856,16 +1473,26 @@ function renderReports() {
 
 // ---- Full Update ----
 function applySnapshot(data) {
+  if (data.session_info) checkSessionChange(data.session_info);
+
+  // Portfolio, positions, trades — always reflect live state
   updatePortfolio(data.portfolio);
   updatePieChart(data.portfolio);
   updatePositions(data.portfolio.positions);
   updateTrades(data.trades);
+  updateBotState(data.bot_state || {});
+  if (data.equity_history) updateEquityCurve(data.equity_history);
+
+  // Whale/market/wallet data — always update, persists across sessions
   updateWhaleStats(data.whale_stats || {});
   updateMarketStats(data.market_stats || {}, data.token_stats || {});
-  updateBotState(data.bot_state || {});
   updateEventFeed(data.recent_events || []);
-  if (data.equity_history) updateEquityCurve(data.equity_history);
   if (data.top_wallets) updateTopWallets(data.top_wallets);
+
+  // Analytics — only update live if not viewing a past session
+  if (viewingSessionId === null && data.analytics) {
+    applyAnalytics(data.analytics);
+  }
 }
 
 // ---- WebSocket ----
@@ -875,7 +1502,6 @@ function connectWS() {
 
   ws.onopen = () => {
     document.getElementById('dash-dot').className = 'status-dot dot-green';
-    // Send keepalive pings
     setInterval(() => { if (ws.readyState === 1) ws.send('ping'); }, 30000);
   };
 
@@ -883,6 +1509,8 @@ function connectWS() {
     const msg = JSON.parse(event.data);
     if (msg.type === 'state_update') {
       applySnapshot(msg.data);
+    } else if (msg.type === 'price_update') {
+      updatePriceData(msg.data);
     }
   };
 
@@ -898,14 +1526,14 @@ function connectWS() {
 
 // ---- Init ----
 async function init() {
+  // Load sessions list first so sequential numbers are ready
+  await loadSessions();
+
   try {
-    // Load persistent equity history from DB first
     const eqResp = await fetch('/api/equity-history?hours=48');
     if (eqResp.ok) {
       const eqData = await eqResp.json();
-      if (eqData.history && eqData.history.length > 0) {
-        updateEquityCurve(eqData.history);
-      }
+      if (eqData.history && eqData.history.length > 0) updateEquityCurve(eqData.history);
     }
   } catch (e) {
     console.error('Failed to load equity history:', e);
@@ -919,14 +1547,18 @@ async function init() {
     console.error('Failed to load initial snapshot:', e);
   }
 
-  // Load trade history
+  await fetchAnalytics();
   fetchTradeHistory(1);
 
-  // Refresh trade history every 30 seconds
+  // Refresh trade history every 30s (respects current session view)
   setInterval(() => fetchTradeHistory(historyPage), 30000);
 
+  // Refresh analytics every 60s — only if viewing live session
+  setInterval(() => {
+    if (viewingSessionId === null) fetchAnalytics();
+  }, 60000);
+
   connectWS();
-  // Start progress reports with default 15-minute interval
   selectInterval(15);
 }
 

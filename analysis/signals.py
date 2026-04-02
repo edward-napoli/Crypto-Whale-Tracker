@@ -722,6 +722,9 @@ class SignalGenerator:
         buy_ratio: float,
         dev_sold: bool = False,
         token_age_seconds: Optional[float] = None,
+        price_trajectory: Optional[dict] = None,
+        pump_multiple: Optional[float] = None,
+        min_threshold: float = 50.0,
     ) -> TradingSignal:
         """
         Generate a signal based on volume/momentum across many wallets.
@@ -729,61 +732,78 @@ class SignalGenerator:
         This is independent of whale tracking — it detects tokens with organic
         demand surges from many distinct buyers.
 
-        Data-driven scoring (100-point scale, tuned from 10h backtest):
-        - Unique buyers:     up to 25 pts  (sweet spot: 15-49)
-        - Buy volume:        up to 25 pts  (sweet spot: 10-50 SOL)
-        - Buy ratio:         up to 20 pts  (75-90% is healthiest)
-        - Volume velocity:   up to 15 pts  (buyers + volume together)
-        - Token maturity:    up to 15 pts  (60-600s is ideal, <30s penalized)
+        Data-driven scoring (100-point scale, tuned from 12h live data):
+        - Unique buyers:       up to 25 pts  (sweet spot: 15-49)
+        - Buy volume:          up to 25 pts  (sweet spot: 10-50 SOL)
+        - Buy ratio:           up to 20 pts  (75-90% is healthiest)
+        - Volume velocity:     up to 15 pts  (buyers + volume together)
+        - Token maturity:      up to 15 pts  (60-600s is ideal, <30s penalized)
+        - Price trajectory:    -15 to +5 pts (falling = penalty, rising = bonus)
 
         Anti-rug filters:
         - Dev sold = instant reject
-        - Token < 30s old with >30 SOL volume = reject (wash trading)
+        - Token < 30s old with >20 SOL volume = reject (wash trading)
+        - Token < 60s old with >40 SOL volume = reject (wash trading)
+        - Price crashed >30% from peak = reject (dump in progress)
         """
         reasons = []
         strength = 0.0
 
-        # Hard filter
+        _reject = lambda: TradingSignal(
+            token_symbol=token_symbol,
+            signal_type=SignalType.HOLD,
+            strategy="momentum",
+            strength=0.0,
+            sentiment_score=0.0,
+            volume_score=buy_volume_sol,
+            reasons=reasons,
+            token_address=token_address,
+        )
+
+        # Hard filter: dev sold
         if dev_sold:
             reasons.append("REJECTED: Dev wallet has sold (rug risk)")
-            return TradingSignal(
-                token_symbol=token_symbol,
-                signal_type=SignalType.HOLD,
-                strategy="momentum",
-                strength=0.0,
-                sentiment_score=0.0,
-                volume_score=buy_volume_sol,
-                reasons=reasons,
-                token_address=token_address,
-            )
+            return _reject()
 
-        # Hard filter: wash trading detection
-        # Very high volume on brand new tokens is almost always dev manipulation
-        if token_age_seconds is not None and token_age_seconds < 30 and buy_volume_sol > 30:
+        # Hard filter: wash trading detection (widened thresholds from v5)
+        if token_age_seconds is not None:
+            if token_age_seconds < 30 and buy_volume_sol > 20:
+                reasons.append(
+                    f"REJECTED: Suspected wash trading ({buy_volume_sol:.0f} SOL volume "
+                    f"on {token_age_seconds:.0f}s old token)"
+                )
+                return _reject()
+            if token_age_seconds < 60 and buy_volume_sol > 40:
+                reasons.append(
+                    f"REJECTED: Suspected wash trading ({buy_volume_sol:.0f} SOL volume "
+                    f"on {token_age_seconds:.0f}s old token)"
+                )
+                return _reject()
+
+        # Hard filter: price already crashing from peak (dump in progress)
+        if price_trajectory is not None and price_trajectory["drop_from_peak_pct"] >= 30:
             reasons.append(
-                f"REJECTED: Suspected wash trading ({buy_volume_sol:.0f} SOL volume "
-                f"on {token_age_seconds:.0f}s old token)"
+                f"REJECTED: Price crashed {price_trajectory['drop_from_peak_pct']:.0f}% "
+                f"from peak (dump in progress)"
             )
-            return TradingSignal(
-                token_symbol=token_symbol,
-                signal_type=SignalType.HOLD,
-                strategy="momentum",
-                strength=0.0,
-                sentiment_score=0.0,
-                volume_score=buy_volume_sol,
-                reasons=reasons,
-                token_address=token_address,
+            return _reject()
+
+        # Hard filter: token already pumped too much (easy gains gone)
+        if pump_multiple is not None and pump_multiple >= 10.0:
+            reasons.append(
+                f"REJECTED: Token already pumped {pump_multiple:.0f}x from creation (too late)"
             )
+            return _reject()
 
         # === UNIQUE BUYERS (up to 25 pts) ===
         # Sweet spot: 15-49 buyers (100% win rate in backtest)
-        # 50+ is often too late (crowded, opportunity fading)
+        # 50+ is too late (crowded, opportunity fading) — reduced from 18 to 12 pts
         if 15 <= unique_buyers < 50:
             reasons.append(f"Strong crowd interest: {unique_buyers} unique buyers")
             strength += 25
         elif unique_buyers >= 50:
             reasons.append(f"Very crowded: {unique_buyers} unique buyers (late entry risk)")
-            strength += 18
+            strength += 12
         elif unique_buyers >= 12:
             reasons.append(f"Good crowd interest: {unique_buyers} unique buyers")
             strength += 14
@@ -829,6 +849,12 @@ class SignalGenerator:
             reasons.append(f"Moderate buy pressure: {buy_ratio:.0%}")
             strength += 8
 
+        # === SELL PRESSURE PENALTY (up to -5 pts) ===
+        sell_volume_sol = total_volume_sol - buy_volume_sol
+        if sell_volume_sol > 5.0 and buy_ratio < 0.80:
+            reasons.append(f"Notable sell pressure: {sell_volume_sol:.1f} SOL sells")
+            strength -= 5
+
         # === VOLUME VELOCITY — many buys in short time (up to 15 pts) ===
         if unique_buyers >= 15 and buy_volume_sol >= 10.0:
             reasons.append("High velocity: many buyers + volume in short window")
@@ -847,7 +873,7 @@ class SignalGenerator:
                 strength -= 10
             elif token_age_seconds < 60:
                 reasons.append(f"Brand new token ({token_age_seconds:.0f}s old) — caution")
-                strength += 0  # Neutral — not enough data yet
+                strength -= 5  # Penalize — rug risk nearly as high as <30s
             elif 60 <= token_age_seconds < 300:
                 reasons.append(f"Young token ({token_age_seconds:.0f}s old)")
                 strength += 10
@@ -858,13 +884,45 @@ class SignalGenerator:
                 reasons.append(f"Established token ({token_age_seconds:.0f}s old)")
                 strength += 8
 
+        # === PRICE TRAJECTORY (penalty up to -15 pts, bonus up to +5 pts) ===
+        if price_trajectory is not None:
+            drop_pct = price_trajectory["drop_from_peak_pct"]
+            trend = price_trajectory["price_trend"]
+            if drop_pct >= 15:
+                reasons.append(f"Price falling: -{drop_pct:.0f}% from peak (caution)")
+                strength -= 15
+            elif drop_pct >= 5:
+                reasons.append(f"Price softening: -{drop_pct:.0f}% from peak")
+                strength -= 8
+            elif trend == "rising":
+                reasons.append("Price still rising from recent trades")
+                strength += 5
+
+        # === PUMP MULTIPLE PENALTY (up to -10 pts) ===
+        if pump_multiple is not None:
+            if pump_multiple >= 5.0:
+                reasons.append(f"Token already pumped {pump_multiple:.1f}x from creation (late entry)")
+                strength -= 10
+            elif pump_multiple >= 3.0:
+                reasons.append(f"Token pumped {pump_multiple:.1f}x from creation")
+                strength -= 5
+
+        # === ALREADY PUMPED PENALTY (up to -10 pts) ===
+        if token_age_seconds is not None and token_age_seconds > 0:
+            volume_per_minute = buy_volume_sol / (token_age_seconds / 60)
+            if volume_per_minute > 20.0 and token_age_seconds > 120:
+                reasons.append(f"High volume velocity ({volume_per_minute:.0f} SOL/min) on older token — may be too late")
+                strength -= 10
+            elif volume_per_minute > 50.0:
+                reasons.append(f"Extreme volume velocity ({volume_per_minute:.0f} SOL/min) — suspicious")
+                strength -= 8
+
         # === DECISION ===
-        min_strength = 50.0  # Momentum signals need a strong score to filter out noise
-        if strength >= min_strength:
+        if strength >= min_threshold:
             signal_type = SignalType.BUY
         else:
             signal_type = SignalType.HOLD
-            reasons.append(f"Momentum score {strength:.0f} below threshold ({min_strength:.0f})")
+            reasons.append(f"Momentum score {strength:.0f} below threshold ({min_threshold:.0f})")
 
         return TradingSignal(
             token_symbol=token_symbol,
